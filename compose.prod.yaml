@@ -1,0 +1,203 @@
+# Production stack: docker compose -f compose.prod.yaml up -d --build
+# Required in .env: SECRET_KEY, WEBHOOK_SECRET, POSTGRES_PASSWORD, REDIS_PASSWORD,
+# BACKUP_ENCRYPTION_KEY, FRONTEND_BASE_URL and
+# either SETUP_TOKEN or BOOTSTRAP_ADMIN_EMAIL + BOOTSTRAP_ADMIN_PASSWORD. Public sign-up also needs SMTP
+# settings, because new addresses are verified by email; otherwise turn sign-up off.
+#
+# The site listens on 127.0.0.1:8080 for your own TLS proxy, or add "--profile tls" with DOMAIN set
+# to let the bundled Caddy obtain certificates and serve ports 80/443.
+name: opsdesk-prod
+
+x-service: &service
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "5"
+
+x-backend: &backend
+  <<: *service
+  build:
+    context: ./backend
+  env_file:
+    - .env
+  environment:
+    ENVIRONMENT: production
+    SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env}
+    WEBHOOK_SECRET: ${WEBHOOK_SECRET:?Set WEBHOOK_SECRET in .env}
+    FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:?Set FRONTEND_BASE_URL in .env}
+    POSTGRES_HOST: postgres
+    POSTGRES_PORT: 5432
+    POSTGRES_USER: ${POSTGRES_USER:-opsdesk}
+    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    POSTGRES_DB: ${POSTGRES_DB:-opsdesk}
+    REDIS_HOST: redis
+    REDIS_PORT: 6379
+    REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+    VAULT_STORAGE_DIR: /app/vault_storage
+    CLAMAV_HOST: ${CLAMAV_HOST:-clamav}
+    CLAMAV_POLICY: ${CLAMAV_POLICY:-required}
+    # Two hops append to X-Forwarded-For: the TLS proxy and the bundled Nginx
+    TRUSTED_PROXY_COUNT: ${TRUSTED_PROXY_COUNT:-2}
+  volumes:
+    - vault_data:/app/vault_storage
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop:
+    - ALL
+  networks:
+    - data
+    - app
+
+services:
+  postgres:
+    <<: *service
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-opsdesk}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-opsdesk}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - data
+
+  redis:
+    <<: *service
+    image: redis:7-alpine
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+    # The password travels through stdin so it does not show up in the process list
+    command:
+      - sh
+      - -c
+      - printf 'requirepass "%s"\nappendonly yes\n' "$$REDIS_PASSWORD" | exec redis-server -
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - data
+
+  # Needs about 2 GB RAM. Uploads made before it is ready are quarantined and rescanned by the worker.
+  clamav:
+    <<: *service
+    image: clamav/clamav:stable
+    volumes:
+      - clamav_data:/var/lib/clamav
+    networks:
+      - app
+
+  migrate:
+    <<: *backend
+    restart: "no"
+    command: ["alembic", "upgrade", "head"]
+    healthcheck:
+      disable: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  backend:
+    <<: *backend
+    depends_on: &backend-deps
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  worker:
+    <<: *backend
+    command: ["arq", "app.worker.WorkerSettings"]
+    healthcheck:
+      test: ["CMD", "arq", "--check", "app.worker.WorkerSettings"]
+      interval: 60s
+      timeout: 15s
+      start_period: 45s
+      retries: 3
+    depends_on: *backend-deps
+
+  # Writes to a host folder so that backups survive "docker compose down -v". Copy it off this server as well.
+  backup:
+    <<: *service
+    build:
+      context: ./deploy
+    environment:
+      BACKUP_ENCRYPTION_KEY: ${BACKUP_ENCRYPTION_KEY:?Set BACKUP_ENCRYPTION_KEY in .env and store a copy elsewhere}
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:-opsdesk}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      PGDATABASE: ${POSTGRES_DB:-opsdesk}
+      BACKUP_INTERVAL_HOURS: ${BACKUP_INTERVAL_HOURS:-24}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+    volumes:
+      - vault_data:/vault
+      - ${BACKUP_DIR:-./backups}:/backups
+    healthcheck:
+      # Unhealthy when the newest good backup is older than the interval plus two hours
+      test: ["CMD-SHELL", "test -n \"$$(find /backups/.last-success -mmin -$$(( ($$BACKUP_INTERVAL_HOURS + 2) * 60 )))\""]
+      interval: 5m
+      timeout: 10s
+      start_period: 10m
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - data
+
+  frontend:
+    <<: *service
+    build:
+      context: ./frontend
+    ports:
+      - "${HTTP_BIND:-127.0.0.1}:${HTTP_PORT:-8080}:8080"
+    environment:
+      OPSDESK_MAX_BODY: ${OPSDESK_MAX_BODY:-55m}
+    cap_drop:
+      - ALL
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - app
+
+  caddy:
+    <<: *service
+    image: caddy:2-alpine
+    profiles: ["tls"]
+    command: ["caddy", "reverse-proxy", "--from", "${DOMAIN:-localhost}", "--to", "frontend:8080"]
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy_data:/data
+    depends_on:
+      frontend:
+        condition: service_healthy
+    networks:
+      - app
+
+networks:
+  # No route to the outside world
+  data:
+    internal: true
+  app:
+
+volumes:
+  postgres_data:
+  redis_data:
+  vault_data:
+  clamav_data:
+  caddy_data:

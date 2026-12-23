@@ -1,6 +1,11 @@
-__pycache__
+**/__pycache__
+**/*.pyc
 .pytest_cache
-*.pyc
+.venv
+venv
 vault_storage
 .env
-opsdesk.db
+.env.*
+tests
+*.db
+*.log

@@ -1,4 +1,5 @@
 from __future__ import annotations
+import asyncio
 import hashlib
 import hmac
 import os
@@ -11,13 +12,31 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.deps import check_project_permission, get_current_user
+from app.core.deps import assert_any_permission, get_current_user, load_ticket_for_user
+from app.core.rate_limit import rate_limit
+from app.core.sanitizer import single_line
 from app.db.session import get_db
-from app.models import Attachment, Project, Ticket, User
+from app.models import Attachment, Ticket, User
 from app.modules.evidence_vault.scanner import ClamAVScanner, ScanVerdict
 from app.services.audit_service import record_audit
 
 router = APIRouter(prefix="/evidence", tags=["Evidence Vault & ClamAV"])
+
+
+
+def vault_path(storage_key: str) -> str:
+    """Resolves a storage key and guarantees that the result stays inside the vault."""
+    root = os.path.realpath(settings.VAULT_STORAGE_DIR)
+    path = os.path.realpath(os.path.join(root, storage_key))
+    if os.path.commonpath([root, path]) != root:
+        raise HTTPException(status_code=404, detail="File missing from vault")
+    return path
+
+
+def _write_file(path: str, content: bytes) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "xb") as f:
+        f.write(content)
 
 
 def _sign_download(attachment_id: str, expires_at: int) -> str:
@@ -25,7 +44,10 @@ def _sign_download(attachment_id: str, expires_at: int) -> str:
     return hmac.new(settings.SECRET_KEY.encode("utf-8"), msg, hashlib.sha256).hexdigest()
 
 
-@router.post("/upload")
+@router.post(
+    "/upload",
+    dependencies=[Depends(rate_limit("evidence_upload", lambda: settings.RATE_LIMIT_UPLOAD_PER_MINUTE))],
+)
 async def upload_ticket_evidence(
     ticket_id: uuid.UUID = Form(...),
     is_resolution_proof: bool = Form(False),
@@ -33,15 +55,21 @@ async def upload_ticket_evidence(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    ticket = (await db.execute(select(Ticket).where(Ticket.id == ticket_id, Ticket.is_deleted.is_(False)))).scalar_one_or_none()
-    if not ticket:
-        raise HTTPException(status_code=404, detail="Ticket not found")
-    proj = (await db.execute(select(Project).where(Project.id == ticket.project_id))).scalar_one()
-    await check_project_permission(db, user, proj)
+    ticket, proj, _, perms = await load_ticket_for_user(db, user, ticket_id)
+    assert_any_permission(
+        user,
+        perms,
+        "ticket:create_client",
+        "ticket:create_internal",
+        "ticket:comment_client",
+        "ticket:comment_internal",
+        "ticket:update_dev_status",
+    )
 
-    content = await file.read()
-    if len(content) > settings.MAX_UPLOAD_SIZE_BYTES:
-        raise HTTPException(status_code=400, detail="File exceeds 50 MB limit")
+    limit = settings.MAX_UPLOAD_SIZE_BYTES
+    content = await file.read(limit + 1)
+    if len(content) > limit:
+        raise HTTPException(status_code=413, detail=f"File exceeds the {limit / 1024 / 1024:g} MB limit")
 
     scanner = ClamAVScanner()
     scan_res = await scanner.scan_bytes(content, file.filename or "")
@@ -52,20 +80,20 @@ async def upload_ticket_evidence(
             detail=f"Attachment rejected ({scan_res.verdict.value}): {scan_res.reason or scan_res.virus_name}",
         )
 
-    os.makedirs(settings.VAULT_STORAGE_DIR, exist_ok=True)
     att_id = uuid.uuid4()
-    safe_name = os.path.basename(file.filename or "attachment.bin")
-    storage_key = f"{att_id}_{safe_name}"
-    dest_path = os.path.join(settings.VAULT_STORAGE_DIR, storage_key)
-    with open(dest_path, "wb") as f:
-        f.write(content)
+    raw_name = os.path.basename((file.filename or "").replace("\\", "/"))
+    safe_name = single_line(raw_name, 200) or "attachment.bin"
+    # The user-supplied name never reaches the filesystem
+    storage_key = att_id.hex
+    dest_path = vault_path(storage_key)
+    await asyncio.to_thread(_write_file, dest_path, content)
 
     att = Attachment(
         id=att_id,
         ticket_id=ticket.id,
         uploaded_by_id=user.id,
         file_name=safe_name,
-        mime_type=scan_res.detected_mime or file.content_type or "application/octet-stream",
+        mime_type=scan_res.detected_mime or "application/octet-stream",
         size_bytes=len(content),
         storage_key=storage_key,
         scan_verdict=scan_res.verdict.value,
@@ -83,7 +111,11 @@ async def upload_ticket_evidence(
         ticket_serial_no=ticket.serial_no,
         what_changed=f"Uploaded evidence '{safe_name}' (verdict={att.scan_verdict})",
     )
-    await db.commit()
+    try:
+        await db.commit()
+    except Exception:
+        await asyncio.to_thread(os.unlink, dest_path)
+        raise
     return {
         "status": "success",
         "attachment": {
@@ -105,19 +137,18 @@ async def get_presigned_download_url(
     att = (await db.execute(select(Attachment).where(Attachment.id == attachment_id))).scalar_one_or_none()
     if not att:
         raise HTTPException(status_code=404, detail="Attachment not found")
-    ticket = (await db.execute(select(Ticket).where(Ticket.id == att.ticket_id))).scalar_one()
-    proj = (await db.execute(select(Project).where(Project.id == ticket.project_id))).scalar_one()
-    await check_project_permission(db, user, proj)
+    await load_ticket_for_user(db, user, att.ticket_id)
 
     if att.scan_verdict != "clean":
         raise HTTPException(status_code=403, detail=f"Download blocked under quarantine policy (verdict={att.scan_verdict})")
 
-    expires = int(time.time()) + 900
+    ttl = settings.PRESIGNED_URL_TTL_SECONDS
+    expires = int(time.time()) + ttl
     sig = _sign_download(str(att.id), expires)
     return {
         "attachment_id": str(att.id),
-        "download_url": f"/api/v1/evidence/{att.id}/file?expires={expires}&sig={sig}",
-        "expires_in_seconds": 900,
+        "download_url": f"{settings.API_V1_STR}/evidence/{att.id}/file?expires={expires}&sig={sig}",
+        "expires_in_seconds": ttl,
     }
 
 
@@ -131,14 +162,20 @@ async def download_presigned_file(
     if time.time() > expires:
         raise HTTPException(status_code=403, detail="Presigned URL expired")
     expected = _sign_download(str(attachment_id), expires)
-    if not hmac.compare_digest(sig, expected):
+    if not hmac.compare_digest(sig.encode("utf-8"), expected.encode("utf-8")):
         raise HTTPException(status_code=403, detail="Invalid presigned signature")
 
-    att = (await db.execute(select(Attachment).where(Attachment.id == attachment_id))).scalar_one_or_none()
+    att = (
+        await db.execute(
+            select(Attachment)
+            .join(Ticket, Ticket.id == Attachment.ticket_id)
+            .where(Attachment.id == attachment_id, Ticket.is_deleted.is_(False))
+        )
+    ).scalar_one_or_none()
     if not att or att.scan_verdict != "clean":
         raise HTTPException(status_code=404, detail="Attachment unavailable")
 
-    path = os.path.join(settings.VAULT_STORAGE_DIR, att.storage_key)
-    if not os.path.exists(path):
+    path = vault_path(att.storage_key)
+    if not await asyncio.to_thread(os.path.exists, path):
         raise HTTPException(status_code=404, detail="File missing from vault")
-    return FileResponse(path, media_type=att.mime_type, filename=att.file_name)
+    return FileResponse(path, media_type=att.mime_type, filename=att.file_name, headers={"Cache-Control": "private, no-store"})

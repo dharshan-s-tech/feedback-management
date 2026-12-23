@@ -21,7 +21,7 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
   const queryClient = useQueryClient();
   const isClient = user?.role.dashboard_archetype === 'client';
 
-  const { data: detailRes, refetch } = useQuery({
+  const { data: detailRes, refetch, error: loadError } = useQuery({
     queryKey: ['ticket-detail', ticketId],
     queryFn: () => apiFetch<{ ticket: TicketRow }>(`/tickets/${ticketId}`),
   });
@@ -51,7 +51,10 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
   const [isBlocked, setIsBlocked] = useState(false);
   const [blockerReason, setBlockerReason] = useState('');
   const [commentText, setCommentText] = useState('');
-  const [commentVisibility, setCommentVisibility] = useState<'client_public' | 'bs_internal' | 'dev_internal'>('client_public');
+  const canCommentClient = hasPermission('ticket:comment_client');
+  const [commentVisibility, setCommentVisibility] = useState<'client_public' | 'bs_internal' | 'dev_internal'>(
+    canCommentClient ? 'client_public' : 'dev_internal'
+  );
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -80,11 +83,11 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
         method: 'PATCH',
         body: JSON.stringify({
           status_id: statusId || undefined,
-          module_id: moduleId || undefined,
-          category_id: categoryId || undefined,
+          module_id: moduleId || null,
+          category_id: categoryId || null,
           severity,
-          action_owner_id: ownerId || undefined,
-          deadline_date: deadlineDate || undefined,
+          action_owner_id: ownerId || null,
+          deadline_date: deadlineDate || null,
           bs_translated_brief: bsBrief,
           remarks,
           client_status_note: clientNote,
@@ -146,10 +149,12 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
   };
 
   const handleSoftDelete = async () => {
-    if (!ticket) return;
+    if (!ticket || !window.confirm(`Delete ticket #${ticket.ticket_number}? It can be recovered from the audit log.`)) return;
     try {
       await apiFetch(`/tickets/${ticket.id}`, { method: 'DELETE' });
       await queryClient.invalidateQueries({ queryKey: ['tickets'] });
+      await queryClient.invalidateQueries({ queryKey: ['bs-hub'] });
+      await queryClient.invalidateQueries({ queryKey: ['projects'] });
       onClose();
     } catch (err: any) {
       setError(err.message || 'Delete failed');
@@ -165,7 +170,16 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
         style={{ maxWidth: '1040px', maxHeight: '92vh' }}
       >
         {!ticket ? (
-          <div style={{ padding: '40px', textAlign: 'center', color: 'var(--text-subtle)' }}>Loading ticket...</div>
+          <div style={{ padding: '40px', textAlign: 'center', color: 'var(--text-subtle)' }}>
+            {loadError ? (
+              <>
+                <p role="alert" style={{ marginBottom: '12px' }}>{loadError.message}</p>
+                <button type="button" onClick={onClose} className="btn-secondary">Close</button>
+              </>
+            ) : (
+              'Loading ticket...'
+            )}
+          </div>
         ) : (
           <>
             {/* Header */}
@@ -206,7 +220,7 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
                     <span>Delete</span>
                   </button>
                 )}
-                <button type="button" onClick={onClose} style={{ background: 'none', border: 'none', cursor: 'pointer' }}>
+                <button aria-label="Close" type="button" onClick={onClose} style={{ background: 'none', border: 'none', cursor: 'pointer' }}>
                   <X size={18} />
                 </button>
               </div>
@@ -323,7 +337,7 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
                   <form onSubmit={handlePostComment} style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                     {!isClient && (
                       <div style={{ display: 'flex', gap: '8px' }}>
-                        {(['client_public', 'bs_internal', 'dev_internal'] as const).map((vis) => (
+                        {(['client_public', 'bs_internal', 'dev_internal'] as const).filter((vis) => vis !== 'client_public' || canCommentClient).map((vis) => (
                           <button
                             key={vis}
                             type="button"

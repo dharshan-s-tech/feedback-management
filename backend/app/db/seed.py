@@ -1,7 +1,7 @@
 from __future__ import annotations
 from typing import Dict, List
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Permission, Role, WorkflowStatus
@@ -30,7 +30,7 @@ PERMISSION_CATALOG: List[tuple[str, str, str]] = [
     ("ticket:delete", "tickets", "Soft-delete tickets/observations"),
     ("meeting:manage", "tickets", "Create and link meeting notes to project tickets"),
     ("email_route:manage", "comms", "Configure module email To/CC routing and source mailboxes"),
-    ("email_log:view", "comms", "Inspect outbound and inbound email delivery logs and retry"),
+    ("email_log:view", "comms", "Inspect outbound and inbound email delivery logs"),
     ("audit:view", "audit", "View cryptographic audit trail and trace selected IDs"),
     ("audit:recover", "audit", "Recover soft-deleted tickets/observations"),
     ("survey:view", "analytics", "View survey charts and module/severity metrics"),
@@ -160,6 +160,8 @@ async def seed_initial_data(db: AsyncSession) -> None:
     Leaves projects, users, teams, tickets, meeting notes, and logs completely empty
     so the workspace starts cleanly from scratch.
     """
+    # API processes start in parallel; only one may seed
+    await db.execute(text("SELECT pg_advisory_xact_lock(7203114003)"))
     existing = await db.execute(select(Role.id).limit(1))
     if existing.scalar_one_or_none() is not None:
         return

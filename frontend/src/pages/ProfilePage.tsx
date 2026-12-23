@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { apiFetch, ProjectItem, UserProfile } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
+import { useAuthConfig } from '../lib/authConfig';
 import { useStaggerEntrance } from '../lib/motion';
 
 interface StaffOption {
@@ -88,6 +89,8 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
   const [name, setName] = useState(user.name);
   const [username, setUsername] = useState(user.username || '');
   const [email, setEmail] = useState(user.email);
+  const [emailPassword, setEmailPassword] = useState('');
+  const emailChanged = email.trim().toLowerCase() !== user.email;
   const [availability, setAvailability] = useState<UserProfile['availability']>(user.availability);
   const [shift, setShift] = useState(user.shift || 'Standard');
   const [backupAssigneeId, setBackupAssigneeId] = useState(user.backup_assignee_id || '');
@@ -111,6 +114,7 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [savingPassword, setSavingPassword] = useState(false);
+  const minLength = useAuthConfig().data?.password_min_length ?? 10;
   const [passwordFeedback, setPasswordFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const isClient = user.role.dashboard_archetype === 'client';
@@ -158,6 +162,7 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
         name: name.trim(),
         username: username.trim() || undefined,
         email: email.trim(),
+        current_password: emailChanged ? emailPassword : undefined,
         availability,
         shift: shift.trim() || 'Standard',
         backup_assignee_id: backupAssigneeId,
@@ -169,8 +174,12 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
       setName(updated.name);
       setUsername(updated.username || '');
       setEmail(updated.email);
+      setEmailPassword('');
       setAvailability(updated.availability);
-      setProfileFeedback({ type: 'ok', text: 'Profile information saved successfully.' });
+      setProfileFeedback({ type: 'ok', text: updated.email_pending
+          ? `Saved. Open the link we sent to ${updated.email_pending} to finish changing your email.`
+          : 'Profile information saved successfully.',
+      });
     } catch (err) {
       setProfileFeedback({
         type: 'err',
@@ -203,8 +212,8 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setPasswordFeedback(null);
-    if (newPassword.length < 6) {
-      setPasswordFeedback({ type: 'err', text: 'New password must be at least 6 characters.' });
+    if (newPassword.length < minLength) {
+      setPasswordFeedback({ type: 'err', text: `New password must be at least ${minLength} characters.` });
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -507,6 +516,21 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
                 />
               </div>
 
+              {emailChanged && (
+                <div>
+                  <label className="ops-label" htmlFor="email-password">Current Password (to change the email) *</label>
+                  <input
+                    id="email-password"
+                    type="password"
+                    className="ops-input"
+                    autoComplete="current-password"
+                    value={emailPassword}
+                    onChange={(e) => setEmailPassword(e.target.value)}
+                    required
+                  />
+                </div>
+              )}
+
               <div>
                 <label className="ops-label">Job Title / Focus</label>
                 <input
@@ -614,7 +638,7 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
               <span>Change Password</span>
             </h2>
             <p style={{ fontSize: '13px', color: 'var(--text-subtle)', margin: '4px 0 18px' }}>
-              Use at least 6 characters. Password updates are recorded in the workspace audit log.
+              Use at least {minLength} characters. Other devices will be signed out. Password updates are recorded in the workspace audit log.
             </p>
 
             {passwordFeedback && (
@@ -654,7 +678,7 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
                   className="ops-input"
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
-                  minLength={6}
+                  minLength={minLength}
                   required
                 />
               </div>
@@ -665,7 +689,7 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
                   className="ops-input"
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
-                  minLength={6}
+                  minLength={minLength}
                   required
                 />
               </div>

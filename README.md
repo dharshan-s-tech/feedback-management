@@ -10,6 +10,7 @@
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-563C2D?style=for-the-badge&logo=postgresql&logoColor=white)
 ![Redis](https://img.shields.io/badge/Redis-7%20%2B%20ARQ-8B5A2B?style=for-the-badge&logo=redis&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-Compose-3D2B20?style=for-the-badge&logo=docker&logoColor=white)
+![License: MIT](https://img.shields.io/badge/License-MIT-6E451F?style=for-the-badge)
 
 *Built as an operational bridge between **Clients**, **Business Support**, **Developer Teams**, and **Admins** — with zero AI automation and strict Internal vs. External project isolation.*
 
@@ -70,6 +71,7 @@ flowchart LR
 | **System Architecture** | Stack breakdown, Docker topology, FastAPI modules, ER diagram, and security model | [md/ARCHITECTURE.md](md/ARCHITECTURE.md) |
 | **Target Audience** | Internal/External spaces, stakeholder personas, and dynamic role hierarchy matrix | [md/TARGET_AUDIENCE.md](md/TARGET_AUDIENCE.md) |
 | **BRD** | Business objectives, problem statement, scope boundaries, and governance constraints | [md/BRD.md](md/BRD.md) |
+| **Production Readiness** | Findings, what was fixed, launch checklist and known limits | [md/PRODUCTION_READINESS.md](md/PRODUCTION_READINESS.md) |
 | **FRD** | Detailed functional specifications (`FR-1` through `FR-6`) across all modules | [md/FRD.md](md/FRD.md) |
 
 ---
@@ -77,34 +79,93 @@ flowchart LR
 ## Quick Start (Docker Compose)
 
 ```bash
-# 1. Start PostgreSQL 16, Redis 7, FastAPI Backend, ARQ Worker, and Frontend Nginx
 docker compose up -d --build
-
-# 2. Verify services & API health
 curl http://localhost:5173/api/v1/health
 ```
 
-- **Web Portal**: `http://localhost:5173`
-- **Backend OpenAPI Docs**: `http://localhost:8000/docs`
-- **PostgreSQL (Host Port)**: `127.0.0.1:5439` (`opsdesk`)
-- **Redis**: `127.0.0.1:6379`
+- **Web portal**: `http://localhost:5173`
+- **API docs**: `http://localhost:8000/docs` (development only)
+- **PostgreSQL / Redis**: `127.0.0.1:5439` / `127.0.0.1:6379`, reachable from this machine only
 
-> **First-Time Bootstrap**: Opsdesk starts with a clean database (no dummy projects or sample users). On first launch, `http://localhost:5173` prompts you to create the initial **Super Admin** account, or lets Clients and Staff self-register.
+No `.env` is needed for a local trial. The database starts empty: the first visit asks you to create the **Super Admin**. There are no default accounts or passwords.
+
+---
+
+## Production Deployment
+
+You need a server with Docker, about 4 GB of RAM (ClamAV uses roughly 2 GB) and a domain name pointing at it.
+
+```bash
+cp .env.example .env
+for key in SECRET_KEY WEBHOOK_SECRET POSTGRES_PASSWORD REDIS_PASSWORD BACKUP_ENCRYPTION_KEY SETUP_TOKEN; do
+  echo "$key=$(openssl rand -hex 32)" >> .env
+done
+```
+
+Then edit `.env`:
+
+1. Set `FRONTEND_BASE_URL=https://support.example.com` and `DOMAIN=support.example.com`.
+2. Configure email (`EMAIL_PROVIDER`, `EMAIL_FROM_ADDRESS`, `SMTP_*`), **or** close public sign-up with `ALLOW_PUBLIC_CLIENT_SIGNUP=false` and `ALLOW_PUBLIC_STAFF_SIGNUP=false`. The API refuses to start with open sign-up and no way to verify addresses.
+3. Store a copy of `BACKUP_ENCRYPTION_KEY` outside the server.
+
+Start it with **one** of these:
+
+```bash
+# Bundled Caddy obtains the TLS certificate and serves ports 80/443
+docker compose -f compose.prod.yaml --profile tls up -d --build
+
+# Or: bring your own TLS proxy and forward it to 127.0.0.1:8080
+docker compose -f compose.prod.yaml up -d --build
+```
+
+Open the site and create the Super Admin with the `SETUP_TOKEN` from `.env`. HTTPS is required: session cookies are `Secure` in production, so signing in over plain HTTP does not work.
+
+`TRUSTED_PROXY_COUNT` is the number of proxies that append to `X-Forwarded-For`, including the bundled Nginx. The default of 2 fits both commands above. Add one if a CDN sits in front.
+
+**Upgrades**: `git pull`, then the same `up -d --build` command. The `migrate` service updates the database before the API starts. Take a backup first.
+
+### Backup and restore
+
+The `backup` service writes an encrypted copy of the database and evidence files to `./backups` (`BACKUP_DIR`) every 24 hours and keeps 14 days. Every backup is decrypted and read back before it counts. Copy the folder to another machine regularly; a backup on the same server does not survive losing that server.
+
+```bash
+# Back up now
+docker compose -f compose.prod.yaml exec backup sh /scripts/backup.sh once
+
+# Restore (replaces the current database contents)
+docker compose -f compose.prod.yaml stop backend worker
+docker compose -f compose.prod.yaml exec backup sh /scripts/restore.sh opsdesk-<timestamp>
+docker compose -f compose.prod.yaml up -d
+```
+
+### Inbound email
+
+`POST /api/v1/webhooks/email/inbound` accepts mail from your gateway. Send the Unix time in `X-Webhook-Timestamp` and the hex HMAC-SHA256 of `<timestamp>.<raw body>`, keyed with `WEBHOOK_SECRET`, in `X-Webhook-Signature`:
+
+```bash
+ts=$(date +%s)
+sig=$(printf '%s.%s' "$ts" "$body" | openssl dgst -sha256 -hmac "$WEBHOOK_SECRET" | awk '{print $NF}')
+```
+
+Opsdesk does not poll mailboxes itself. The addresses under *Settings → Source Mailboxes* decide which project incoming mail belongs to.
+
+See [SECURITY.md](SECURITY.md) for the security checklist and [.env.example](.env.example) for all common settings.
 
 ---
 
 ## Local Development & Testing
 
 ```bash
-# Frontend build & lint
-cd frontend
-npm ci
-npm run build
-npm run lint
+docker compose up -d postgres redis
 
-# Backend integration tests (runs against isolated opsdesk_test database)
-cd ../backend
-pytest tests -v
+cd backend
+pip install -r requirements-dev.txt
+pytest tests          # uses its own database, opsdesk_test
+
+cd ../frontend
+npm ci
+npm run lint
+npm run build
 ```
 
 ---
@@ -115,7 +176,9 @@ pytest tests -v
 .
 ├── backend/                # FastAPI async API, Alembic migrations, ARQ worker & pytest suite
 ├── frontend/               # React 19 + TypeScript + Vite SPA + Nginx reverse proxy
-├── md/                     # Project Flow, Architecture, Target Audience, BRD & FRD docs
-├── compose.yaml            # PostgreSQL 16, Redis 7, Backend, Worker, Frontend & ClamAV profile
+├── deploy/                 # Encrypted backup and restore
+├── md/                     # Product, architecture and production-readiness docs
+├── compose.yaml            # Local stack
+├── compose.prod.yaml       # Production stack
 └── README.md
 ```

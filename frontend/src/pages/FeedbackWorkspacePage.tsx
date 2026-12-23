@@ -14,7 +14,8 @@ import {
   ArrowUpDown,
 } from 'lucide-react';
 import { Bar, BarChart, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { apiFetch, ProjectItem, TicketRow, WorkflowStatusItem } from '../lib/api';
+import { API_BASE, apiFetch, ProjectItem, TicketRow, WorkflowStatusItem } from '../lib/api';
+import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useSlideReveal, useStaggerEntrance } from '../lib/motion';
 
@@ -47,7 +48,8 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
   const queryClient = useQueryClient();
   const isClient = user?.role.dashboard_archetype === 'client';
 
-  const [projectId, setProjectId] = useState('');
+  const [searchParams] = useSearchParams();
+  const [projectId, setProjectId] = useState(searchParams.get('project_id') || '');
   const [spaceType, setSpaceType] = useState('');
   const [moduleId, setModuleId] = useState('');
   const [severity, setSeverity] = useState('');
@@ -157,13 +159,14 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
     enabled: showCharts,
   });
 
+  const meetingProjectId = projectId || projects[0]?.id;
   const { data: meetingsRes, refetch: refetchMeetings } = useQuery({
-    queryKey: ['meeting-notes', projectId],
+    queryKey: ['meeting-notes', meetingProjectId],
     queryFn: () =>
       apiFetch<{ data: Array<{ id: string; title: string; meeting_date: string; summary: string; attendees: string[] }> }>(
-        `/projects/${projectId}/meeting-notes`
+        `/projects/${meetingProjectId}/meeting-notes`
       ),
-    enabled: showMeetingModal && Boolean(projectId),
+    enabled: showMeetingModal && Boolean(meetingProjectId),
   });
 
   const toggleCol = async (key: string) => {
@@ -257,9 +260,8 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
 
   const handleSaveMeetingNote = async (e: React.FormEvent) => {
     e.preventDefault();
-    const targetProject = projectId || projects[0]?.id;
-    if (!targetProject || !mnTitle.trim()) return;
-    await apiFetch(`/projects/${targetProject}/meeting-notes`, {
+    if (!meetingProjectId || !mnTitle.trim()) return;
+    await apiFetch(`/projects/${meetingProjectId}/meeting-notes`, {
       method: 'POST',
       body: JSON.stringify({
         title: mnTitle,
@@ -340,7 +342,7 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
           )}
 
           <a
-            href={`/api/v1/tickets/export.xlsx?${queryString}`}
+            href={`${API_BASE}/tickets/export.xlsx?${queryString}`}
             className="btn-secondary"
             style={{ textDecoration: 'none' }}
           >
@@ -655,7 +657,7 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
           <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '640px', padding: '22px', overflowY: 'auto' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
               <h2 style={{ fontSize: '17px', fontWeight: 700 }}>Project Meeting Notes</h2>
-              <button type="button" onClick={() => setShowMeetingModal(false)} style={{ background: 'none', border: 'none', cursor: 'pointer' }}><X size={18} /></button>
+              <button aria-label="Close" type="button" onClick={() => setShowMeetingModal(false)} style={{ background: 'none', border: 'none', cursor: 'pointer' }}><X size={18} /></button>
             </div>
 
             {!projectId && (

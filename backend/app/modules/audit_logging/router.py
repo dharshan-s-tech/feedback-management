@@ -1,5 +1,7 @@
 from __future__ import annotations
+import csv
 import datetime
+import io
 import uuid
 from typing import List, Optional
 
@@ -7,10 +9,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import require_permission
+from app.core.config import settings
+from app.core.deps import check_project_permission, require_permission, scope_to_projects
+from app.core.rate_limit import rate_limit
+from app.core.sanitizer import spreadsheet_safe
 from app.db.session import get_db
-from app.models import AuditLog, Ticket, User
-from app.services.audit_service import compute_audit_hash, record_audit
+from app.models import AuditLog, Project, Ticket, User
+from app.services.audit_service import GENESIS_HASH, compute_entry_hash, record_audit
 
 router = APIRouter(prefix="/audit-logs", tags=["Audit Log & Soft-Delete Recovery"])
 
@@ -26,10 +31,10 @@ async def list_audit_logs(
     date_to: Optional[datetime.date] = Query(None),
     page: int = Query(1, ge=1),
     page_size: int = Query(25, ge=1, le=200),
-    _: User = Depends(require_permission("audit:view")),
+    user: User = Depends(require_permission("audit:view")),
     db: AsyncSession = Depends(get_db),
 ):
-    stmt = select(AuditLog)
+    stmt = await scope_to_projects(db, user, select(AuditLog), AuditLog.project_id)
 
     if ids:
         parsed_serials: List[int] = []
@@ -63,7 +68,7 @@ async def list_audit_logs(
 
     total = (await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one()
     rows = (
-        await db.execute(stmt.order_by(desc(AuditLog.created_at)).offset((page - 1) * page_size).limit(page_size))
+        await db.execute(stmt.order_by(desc(AuditLog.seq)).offset((page - 1) * page_size).limit(page_size))
     ).scalars().all()
 
     # Check which soft-deleted tickets can currently be recovered
@@ -113,6 +118,8 @@ async def recover_deleted_ticket(
     ).scalar_one_or_none()
     if not ticket:
         raise HTTPException(status_code=404, detail="Deleted ticket not found or already recovered")
+    project = (await db.execute(select(Project).where(Project.id == ticket.project_id))).scalar_one()
+    await check_project_permission(db, actor, project)
 
     ticket.is_deleted = False
     ticket.deleted_at = None
@@ -138,37 +145,61 @@ async def verify_audit_chain(
     _: User = Depends(require_permission("audit:view")),
     db: AsyncSession = Depends(get_db),
 ):
-    rows = (await db.execute(select(AuditLog).order_by(AuditLog.created_at.asc()))).scalars().all()
-    prev = "0" * 64
-    valid = True
-    for r in rows:
-        expected = compute_audit_hash(r.actor_name, r.action, r.entity_id, r.what_changed, prev)
-        # Allow seeded initial entry hash
-        if r.action != "system.initialized" and r.chain_hash != expected:
-            valid = False
+    prev = GENESIS_HASH
+    checked = 0
+    last_seq = 0
+    broken_at: Optional[int] = None
+    # Keyset pages keep memory flat however long the trail gets
+    while broken_at is None:
+        rows = (
+            await db.execute(select(AuditLog).where(AuditLog.seq > last_seq).order_by(AuditLog.seq.asc()).limit(1000))
+        ).scalars().all()
+        if not rows:
             break
-        prev = r.chain_hash
+        for r in rows:
+            checked += 1
+            # Allow seeded initial entry hash
+            if r.action != "system.initialized" and r.chain_hash != compute_entry_hash(r, prev):
+                broken_at = r.seq
+                break
+            prev = r.chain_hash
+        last_seq = rows[-1].seq
+        db.expunge_all()
     return {
-        "verified": valid,
-        "records_audited": len(rows),
-        "tamper_detected": not valid,
-        "merkle_head": prev[:16] + "..." if rows else None,
+        "verified": broken_at is None,
+        "records_audited": checked,
+        "tamper_detected": broken_at is not None,
+        "first_invalid_seq": broken_at,
+        "merkle_head": prev[:16] + "..." if checked else None,
     }
 
 
-@router.get("/export.csv")
+@router.get(
+    "/export.csv",
+    dependencies=[Depends(rate_limit("export", lambda: settings.RATE_LIMIT_EXPORT_PER_MINUTE))],
+)
 async def export_audit_csv(
-    _: User = Depends(require_permission("audit:view")),
+    user: User = Depends(require_permission("audit:view")),
     db: AsyncSession = Depends(get_db),
 ):
-    rows = (await db.execute(select(AuditLog).order_by(desc(AuditLog.created_at)).limit(2000))).scalars().all()
-    lines = ["Time,Serial No,User,Role,Action,Module,What Changed,Chain Hash\n"]
+    stmt = await scope_to_projects(db, user, select(AuditLog), AuditLog.project_id)
+    rows = (await db.execute(stmt.order_by(desc(AuditLog.seq)).limit(settings.MAX_EXPORT_ROWS))).scalars().all()
+    buf = io.StringIO()
+    writer = csv.writer(buf, quoting=csv.QUOTE_ALL)
+    writer.writerow(["Time", "Serial No", "User", "Role", "Action", "Module", "What Changed", "Chain Hash"])
     for r in rows:
-        lines.append(
-            f'"{r.created_at.isoformat()}","{r.ticket_serial_no or ""}","{r.actor_name}","{r.actor_role}","{r.action}","{r.module_name or ""}","{r.what_changed.replace(chr(34), chr(39))}","{r.chain_hash}"\n'
-        )
+        writer.writerow([
+            spreadsheet_safe(r.created_at.isoformat()),
+            spreadsheet_safe(r.ticket_serial_no or ""),
+            spreadsheet_safe(r.actor_name),
+            spreadsheet_safe(r.actor_role),
+            spreadsheet_safe(r.action),
+            spreadsheet_safe(r.module_name or ""),
+            spreadsheet_safe(r.what_changed),
+            spreadsheet_safe(r.chain_hash),
+        ])
     return Response(
-        content="".join(lines),
-        media_type="text/csv",
+        content=buf.getvalue(),
+        media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": "attachment; filename=opsdesk_audit_export.csv"},
     )

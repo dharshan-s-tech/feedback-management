@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { X, Plus, Paperclip, Mic, Square } from 'lucide-react';
 import { apiFetch, ProjectItem, Severity } from '../lib/api';
@@ -57,6 +57,12 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
   const [mediaRecorder, setMediaRecorder] = useState<MediaRecorder | null>(null);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  // Set once the ticket exists, so that retrying a failed upload never creates a second ticket
+  const [created, setCreated] = useState<{ id: string; ticket_number: string } | null>(null);
+  const micStream = useRef<MediaStream | null>(null);
+
+  // Release the microphone when the modal closes during a recording
+  useEffect(() => () => micStream.current?.getTracks().forEach((t) => t.stop()), []);
 
   useEffect(() => {
     if (!projectId && projects.length > 0) {
@@ -126,6 +132,7 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
     }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      micStream.current = stream;
       const chunks: BlobPart[] = [];
       const mr = new MediaRecorder(stream);
       mr.ondataavailable = (ev) => {
@@ -151,38 +158,57 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
     setError('');
     setSubmitting(true);
     try {
-      const created = await apiFetch<{ ticket: { id: string; ticket_number: string } }>('/tickets', {
-        method: 'POST',
-        body: JSON.stringify({
-          project_id: projectId,
-          module_id: moduleId || null,
-          category_id: categoryId || null,
-          severity,
-          subject,
-          original_description: description,
-          bs_translated_brief: schema?.capabilities.can_set_bs_brief && bsBrief.trim() ? bsBrief.trim() : null,
-          is_client_visible: isClientVisible,
-          deadline_date: deadlineDate || null,
-          assigned_team_id: assignedTeamId || null,
-          action_owner_id: actionOwnerId || null,
-          custom_fields:
-            isSubsiteModule && affectedOffice.trim()
-              ? { affected_office_or_url: affectedOffice.trim() }
-              : {},
-        }),
-      });
+      let ticket = created;
+      if (!ticket) {
+        const res = await apiFetch<{ ticket: { id: string; ticket_number: string } }>('/tickets', {
+          method: 'POST',
+          body: JSON.stringify({
+            project_id: projectId,
+            module_id: moduleId || null,
+            category_id: categoryId || null,
+            severity,
+            subject,
+            original_description: description,
+            bs_translated_brief: schema?.capabilities.can_set_bs_brief && bsBrief.trim() ? bsBrief.trim() : null,
+            is_client_visible: isClientVisible,
+            deadline_date: deadlineDate || null,
+            assigned_team_id: assignedTeamId || null,
+            action_owner_id: actionOwnerId || null,
+            custom_fields:
+              isSubsiteModule && affectedOffice.trim()
+                ? { affected_office_or_url: affectedOffice.trim() }
+                : {},
+          }),
+        });
+        ticket = res.ticket;
+        setCreated(ticket);
+      }
 
+      const failed: File[] = [];
+      let reason = '';
       for (const f of files) {
         const fd = new FormData();
-        fd.append('ticket_id', created.ticket.id);
+        fd.append('ticket_id', ticket.id);
         fd.append('file', f);
-        await apiFetch('/evidence/upload', { method: 'POST', body: fd });
+        try {
+          await apiFetch('/evidence/upload', { method: 'POST', body: fd });
+        } catch (err: any) {
+          failed.push(f);
+          reason = `${f.name}: ${err.message}`;
+        }
       }
 
       await queryClient.invalidateQueries({ queryKey: ['tickets'] });
       await queryClient.invalidateQueries({ queryKey: ['projects'] });
       await queryClient.invalidateQueries({ queryKey: ['bs-hub'] });
-      onCreated?.(created.ticket.ticket_number);
+      if (failed.length > 0) {
+        setFiles(failed);
+        setError(
+          `Ticket #${ticket.ticket_number} was created, but ${failed.length} file(s) could not be attached (${reason}). Submit again to retry only the upload, choose another file, or close this window.`
+        );
+        return;
+      }
+      onCreated?.(ticket.ticket_number);
       onClose();
     } catch (err: any) {
       setError(err.message || 'Failed to submit ticket');
@@ -208,7 +234,7 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
               Modules, categories, and fields adapt dynamically to your role and selected project.
             </p>
           </div>
-          <button onClick={onClose} type="button" style={{ background: 'none', border: 'none', cursor: 'pointer' }}>
+          <button aria-label="Close" onClick={onClose} type="button" style={{ background: 'none', border: 'none', cursor: 'pointer' }}>
             <X size={18} />
           </button>
         </div>

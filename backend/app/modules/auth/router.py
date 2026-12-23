@@ -1,30 +1,43 @@
 from __future__ import annotations
 import datetime
+import hmac
 import re
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Optional
 
 import jwt
-from fastapi import APIRouter, Cookie, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Response, status
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.deps import get_current_user, get_effective_role_and_permissions
+from app.core.deps import get_current_user, get_effective_role_and_permissions, validate_assignee
+from app.core.rate_limit import clear_limit, enforce_limit, rate_limit
 from app.core.security import (
+    NewPassword,
+    consume_refresh_jti,
     create_token,
     decode_token,
-    hash_password,
+    hash_password_async,
     is_token_revoked,
     revoke_token_jti,
-    verify_password,
+    verify_password_async,
 )
 from app.db.session import get_db
 from app.models import Role, Team, TeamMembership, User
 from app.services.audit_service import record_audit
+from app.services.email_service import email_dispatcher
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
+
+
+# Arbitrary constant naming the lock that makes first-admin creation a one-time operation
+_SETUP_LOCK_KEY = 7_203_114_002
+
+
+def _auth_limit(scope: str):
+    return Depends(rate_limit(scope, lambda: settings.RATE_LIMIT_AUTH_PER_MINUTE))
 
 
 USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{2,63}$")
@@ -48,7 +61,7 @@ async def _generate_unique_username(db: AsyncSession, email: str, preferred: Opt
             raise HTTPException(status_code=400, detail=f"User ID '{candidate}' is already taken")
         return candidate
 
-    base = re.sub(r"[^a-z0-9._-]", "", email.split("@")[0].lower())
+    base = re.sub(r"[^a-z0-9._-]", "", email.split("@")[0].lower()).lstrip("._-")
     if len(base) < 3:
         base = f"user_{base}" if base else "user"
     candidate = base[:56]
@@ -60,29 +73,51 @@ async def _generate_unique_username(db: AsyncSession, email: str, preferred: Opt
 
 
 class LoginRequest(BaseModel):
-    identifier: Optional[str] = None
-    email: Optional[str] = None
-    password: str
+    identifier: Optional[str] = Field(None, max_length=254)
+    email: Optional[str] = Field(None, max_length=254)
+    password: str = Field(..., max_length=128)
 
 
 class InitialSetupRequest(BaseModel):
     name: str = Field(..., min_length=2, max_length=120)
     username: Optional[str] = Field(None, min_length=3, max_length=64)
     email: EmailStr
-    password: str = Field(..., min_length=6, max_length=128)
+    password: NewPassword
+    setup_token: Optional[str] = Field(None, max_length=256)
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str = Field(..., max_length=2048)
+    new_password: NewPassword
 
 
 class RegisterRequest(BaseModel):
     name: str = Field(..., min_length=2, max_length=120)
     username: Optional[str] = Field(None, min_length=3, max_length=64)
     email: EmailStr
-    password: str = Field(..., min_length=6, max_length=128)
+    password: NewPassword
     account_type: str = Field("client", pattern="^(client|developer|business_support)$")
+
+
+class VerifyEmailRequest(BaseModel):
+    token: str = Field(..., max_length=4096)
+
+
+MAX_COLUMN_FILTERS = 20
 
 
 class PreferencesUpdate(BaseModel):
     theme: Optional[str] = None
-    column_filters: Optional[Dict[str, List[str]]] = None
+    column_filters: Optional[
+        Annotated[
+            Dict[Annotated[str, Field(max_length=40)], Annotated[List[Annotated[str, Field(max_length=64)]], Field(max_length=50)]],
+            Field(max_length=MAX_COLUMN_FILTERS),
+        ]
+    ] = None
     availability: Optional[str] = None
 
 
@@ -90,6 +125,7 @@ class ProfileUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=2, max_length=120)
     username: Optional[str] = Field(None, min_length=3, max_length=64)
     email: Optional[EmailStr] = None
+    current_password: Optional[str] = Field(None, max_length=128)  # required to change the email
     initials: Optional[str] = Field(None, min_length=1, max_length=4)
     shift: Optional[str] = Field(None, min_length=1, max_length=80)
     availability: Optional[str] = Field(None, pattern="^(available|on_break|offline|on_leave)$")
@@ -104,8 +140,8 @@ class ProfileUpdate(BaseModel):
 
 
 class ChangePasswordRequest(BaseModel):
-    current_password: str = Field(..., min_length=1)
-    new_password: str = Field(..., min_length=6, max_length=128)
+    current_password: str = Field(..., min_length=1, max_length=128)
+    new_password: NewPassword
 
 
 def _serialize_user_profile(
@@ -168,7 +204,7 @@ def _set_auth_cookies(response: Response, access_tok: str, refresh_tok: str) -> 
         value=access_tok,
         httponly=True,
         samesite="lax",
-        secure=settings.COOKIE_SECURE,
+        secure=settings.effective_cookie_secure,
         max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
     )
     response.set_cookie(
@@ -176,48 +212,53 @@ def _set_auth_cookies(response: Response, access_tok: str, refresh_tok: str) -> 
         value=refresh_tok,
         httponly=True,
         samesite="lax",
-        secure=settings.COOKIE_SECURE,
+        secure=settings.effective_cookie_secure,
         max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
     )
 
 
-@router.get("/setup-status")
-async def get_setup_status(db: AsyncSession = Depends(get_db)):
-    """Returns true when zero users exist so the initial Super Admin can be created from scratch."""
-    count = (await db.execute(select(func.count(User.id)))).scalar_one()
-    return {"needs_setup": count == 0}
+def _initials(name: str, fallback: str = "US") -> str:
+    return "".join(part[0] for part in name.split()).upper()[:2] or fallback
 
 
-@router.post("/setup-admin", status_code=status.HTTP_201_CREATED)
-async def setup_initial_super_admin(
-    payload: InitialSetupRequest,
-    response: Response,
-    db: AsyncSession = Depends(get_db),
-):
-    """One-time bootstrap creating the very first Super Admin on a clean database."""
-    count = (await db.execute(select(func.count(User.id)))).scalar_one()
-    if count > 0:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Workspace already initialized. Please sign in.",
-        )
+def _start_session(response: Response, user: User) -> str:
+    """Issues access + refresh cookies bound to the user's current token version."""
+    access_tok, _ = create_token(
+        subject=str(user.id),
+        token_type="access",
+        expires_delta=datetime.timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES),
+        extra_claims={"role": user.role.slug, "ver": user.token_version},
+    )
+    refresh_tok, _ = create_token(
+        subject=str(user.id),
+        token_type="refresh",
+        expires_delta=datetime.timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
+        extra_claims={"ver": user.token_version},
+    )
+    _set_auth_cookies(response, access_tok, refresh_tok)
+    return access_tok
+
+
+async def create_first_super_admin(
+    db: AsyncSession, *, name: str, email: str, password: str, username: Optional[str] = None
+) -> Optional[User]:
+    """Creates the first Super Admin, or returns None when any user already exists."""
+    await db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _SETUP_LOCK_KEY})
+    if (await db.execute(select(func.count(User.id)))).scalar_one() > 0:
+        return None
 
     sa_role = (await db.execute(select(Role).where(Role.slug == "super_admin"))).scalar_one_or_none()
     if not sa_role:
         raise HTTPException(status_code=500, detail="System roles not initialized")
 
-    clean_name = payload.name.strip()
-    clean_email = str(payload.email).lower().strip()
-    username = await _generate_unique_username(db, clean_email, payload.username)
-    parts = clean_name.split()
-    initials = "".join(p[0] for p in parts).upper()[:2] or "SA"
-
+    clean_name = name.strip()
+    clean_email = email.lower().strip()
     user = User(
         name=clean_name,
-        username=username,
+        username=await _generate_unique_username(db, clean_email, username),
         email=clean_email,
-        initials=initials,
-        password_hash=hash_password(payload.password),
+        initials=_initials(clean_name, "SA"),
+        password_hash=await hash_password_async(password),
         role_id=sa_role.id,
         seniority="lead",
         shift="Standard",
@@ -225,12 +266,11 @@ async def setup_initial_super_admin(
     )
     db.add(user)
     await db.flush()
-
     await record_audit(
         db,
         actor=user,
         actor_name_override=user.name,
-        actor_role_override="Super Admin",
+        actor_role_override=sa_role.name,
         action="system.super_admin_initialized",
         entity_type="user",
         entity_id=str(user.id),
@@ -238,20 +278,48 @@ async def setup_initial_super_admin(
     )
     await db.commit()
     await db.refresh(user)
+    return user
 
-    access_tok, _ = create_token(
-        subject=str(user.id),
-        token_type="access",
-        expires_delta=datetime.timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES),
-        extra_claims={"role": user.role.slug},
-    )
-    refresh_tok, _ = create_token(
-        subject=str(user.id),
-        token_type="refresh",
-        expires_delta=datetime.timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
-    )
-    _set_auth_cookies(response, access_tok, refresh_tok)
 
+@router.get("/setup-status")
+async def get_setup_status(db: AsyncSession = Depends(get_db)):
+    """Workspace initialization state and the public policies the sign-in page needs."""
+    count = (await db.execute(select(func.count(User.id)))).scalar_one()
+    return {
+        "needs_setup": count == 0,
+        "setup_token_required": settings.setup_token_required,
+        "allow_client_signup": settings.ALLOW_PUBLIC_CLIENT_SIGNUP,
+        "allow_staff_signup": settings.ALLOW_PUBLIC_STAFF_SIGNUP,
+        "password_min_length": settings.PASSWORD_MIN_LENGTH,
+    }
+
+
+@router.post("/setup-admin", status_code=status.HTTP_201_CREATED, dependencies=[_auth_limit("auth_setup")])
+async def setup_initial_super_admin(
+    payload: InitialSetupRequest,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+):
+    """One-time bootstrap creating the very first Super Admin on a clean database."""
+    if settings.setup_token_required:
+        if not settings.SETUP_TOKEN:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Browser setup is disabled. Configure SETUP_TOKEN or BOOTSTRAP_ADMIN_EMAIL on the server.",
+            )
+        supplied = (payload.setup_token or "").encode("utf-8")
+        if not hmac.compare_digest(supplied, settings.SETUP_TOKEN.encode("utf-8")):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid setup token")
+
+    user = await create_first_super_admin(
+        db, name=payload.name, email=str(payload.email), password=payload.password, username=payload.username
+    )
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Workspace already initialized. Please sign in.",
+        )
+    access_tok = _start_session(response, user)
     _, perms = await get_effective_role_and_permissions(db, user)
     return {
         "status": "success",
@@ -260,23 +328,113 @@ async def setup_initial_super_admin(
     }
 
 
-@router.post("/register", status_code=status.HTTP_201_CREATED)
+async def _send_verification(db: AsyncSession, user: User, address: str) -> None:
+    """Emails a link proving control of `address`: a new account's own one, or one the user wants to change to."""
+    token, _ = create_token(
+        subject=str(user.id),
+        token_type="email_verify",
+        expires_delta=datetime.timedelta(hours=settings.EMAIL_VERIFICATION_EXPIRE_HOURS),
+        extra_claims={"ver": user.token_version, "email": address},
+    )
+    await email_dispatcher.dispatch_and_log(
+        db,
+        project_id=None,
+        ticket_id=None,
+        event_type="email_verification",
+        to_emails=[address],
+        cc_emails=[],
+        subject="Confirm your Opsdesk email address",
+        body_text=(
+            f"Hello {user.name},\n\nConfirm this address within {settings.EMAIL_VERIFICATION_EXPIRE_HOURS} hours:\n\n"
+            f"{settings.FRONTEND_BASE_URL}/verify-email#token={token}\n\n"
+            "If you did not request this, ignore this email and do not open the link."
+        ),
+        skip_dedup=True,
+    )
+
+
+@router.post("/verify-email", dependencies=[_auth_limit("auth_verify")])
+async def verify_email(payload: VerifyEmailRequest, db: AsyncSession = Depends(get_db)):
+    invalid = HTTPException(status_code=400, detail="This confirmation link is invalid or has expired")
+    try:
+        claims = decode_token(payload.token)
+        user_id = uuid.UUID(claims["sub"])
+    except (jwt.PyJWTError, ValueError):
+        raise invalid
+    user = (await db.execute(select(User).where(User.id == user_id).with_for_update())).scalar_one_or_none()
+    if claims.get("type") != "email_verify" or not user or claims.get("ver") != user.token_version:
+        raise invalid
+
+    address = claims["email"]
+    if address != user.email:
+        taken = (await db.execute(select(User.id).where(User.email == address))).scalar_one_or_none()
+        if taken:
+            raise HTTPException(status_code=400, detail="This email is already registered")
+        await _notify_old_address(db, user, address)
+        user.email = address
+        user.token_version += 1  # signs out every device and voids older links
+    if not user.email_verified or claims["ver"] != user.token_version:
+        await record_audit(
+            db,
+            actor=user,
+            action="user.email_verified",
+            entity_type="user",
+            entity_id=str(user.id),
+            what_changed=f"User '{user.name}' confirmed their email address",
+        )
+    user.email_verified = True
+    await db.commit()
+    return {"status": "success", "pending_approval": not user.is_active}
+
+
+async def _notify_old_address(db: AsyncSession, user: User, new_email: str) -> None:
+    await email_dispatcher.dispatch_and_log(
+        db,
+        project_id=None,
+        ticket_id=None,
+        event_type="email_changed",
+        to_emails=[user.email],
+        cc_emails=[],
+        subject="Your Opsdesk sign-in email was changed",
+        body_text=(
+            f"The sign-in email of your account was changed to {new_email}. "
+            "If this was not you, contact an administrator immediately."
+        ),
+        skip_dedup=True,
+    )
+
+
+@router.post("/register", status_code=status.HTTP_201_CREATED, dependencies=[_auth_limit("auth_register")])
 async def register_user(
     payload: RegisterRequest,
     response: Response,
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Self-registration for Clients (active immediately with zero project access until assigned)
-    and Developers / Business Support (pending Super Admin approval).
+    Self-registration for Clients (active immediately unless AUTO_APPROVE_CLIENT_SIGNUP=false, with
+    zero project access until assigned) and Developers / Business Support (pending approval).
     """
+    is_client = payload.account_type == "client"
+    if is_client and not settings.ALLOW_PUBLIC_CLIENT_SIGNUP:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Public client self-registration is disabled. Please contact an administrator.",
+        )
+    if not is_client and not settings.ALLOW_PUBLIC_STAFF_SIGNUP:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Public staff self-registration is disabled. Please contact an administrator.",
+        )
+    if (await db.execute(select(func.count(User.id)))).scalar_one() == 0:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Workspace is not initialized yet")
+
     clean_email = str(payload.email).lower().strip()
-    dup = (await db.execute(select(User).where(User.email == clean_email))).scalar_one_or_none()
+    dup = (await db.execute(select(User.id).where(User.email == clean_email))).scalar_one_or_none()
     if dup:
         raise HTTPException(status_code=400, detail="An account with this email already exists")
 
     role_slug_map = {
-        "client": ("client", "na", True),
+        "client": ("client", "na", settings.AUTO_APPROVE_CLIENT_SIGNUP),
         "developer": ("junior_dev", "junior", False),
         "business_support": ("business_support", "lead", False),
     }
@@ -286,23 +444,22 @@ async def register_user(
         raise HTTPException(status_code=500, detail="Target role not configured")
 
     clean_name = payload.name.strip()
-    username = await _generate_unique_username(db, clean_email, payload.username)
-    parts = clean_name.split()
-    initials = "".join(p[0] for p in parts).upper()[:2] or "US"
-
     user = User(
         name=clean_name,
-        username=username,
+        username=await _generate_unique_username(db, clean_email, payload.username),
         email=clean_email,
-        initials=initials,
-        password_hash=hash_password(payload.password),
+        initials=_initials(clean_name),
+        password_hash=await hash_password_async(payload.password),
         role_id=role.id,
         seniority=seniority,
         is_active=auto_active,
+        email_verified=not settings.email_verification_required,
         preferences={"theme": "light"},
     )
     db.add(user)
     await db.flush()
+    if not user.email_verified:
+        await _send_verification(db, user, user.email)
 
     await record_audit(
         db,
@@ -317,6 +474,13 @@ async def register_user(
     await db.commit()
     await db.refresh(user)
 
+    if not user.email_verified:
+        approval = "" if auto_active else " An administrator must also approve your account."
+        return {
+            "status": "pending_verification",
+            "pending_approval": not auto_active,
+            "message": f"We sent a confirmation link to {user.email}. Open it to activate your account.{approval}",
+        }
     if not auto_active:
         return {
             "status": "pending_approval",
@@ -324,18 +488,7 @@ async def register_user(
             "message": f"Registration received for {user.email}. A Super Admin / Admin must approve your {role.name} account before sign-in.",
         }
 
-    access_tok, _ = create_token(
-        subject=str(user.id),
-        token_type="access",
-        expires_delta=datetime.timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES),
-        extra_claims={"role": user.role.slug},
-    )
-    refresh_tok, _ = create_token(
-        subject=str(user.id),
-        token_type="refresh",
-        expires_delta=datetime.timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
-    )
-    _set_auth_cookies(response, access_tok, refresh_tok)
+    access_tok = _start_session(response, user)
     _, perms = await get_effective_role_and_permissions(db, user)
     return {
         "status": "success",
@@ -345,36 +498,45 @@ async def register_user(
     }
 
 
-@router.post("/login")
+@router.post("/login", dependencies=[_auth_limit("auth_login")])
 async def login(payload: LoginRequest, response: Response, db: AsyncSession = Depends(get_db)):
     raw_id = (payload.identifier or payload.email or "").strip().lower()
     if not raw_id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="User ID or email is required")
-    res = await db.execute(
-        select(User).where(or_(User.email == raw_id, func.lower(User.username) == raw_id))
+    user = (
+        await db.execute(select(User).where(or_(User.email == raw_id, func.lower(User.username) == raw_id)))
+    ).scalar_one_or_none()
+    # Counted per account as well, so distributed guessing cannot sidestep the per-IP limit.
+    # Keyed on the user so email and username share one budget.
+    await enforce_limit(
+        "login_account",
+        str(user.id) if user else raw_id,
+        settings.RATE_LIMIT_LOGIN_PER_ACCOUNT,
+        settings.LOGIN_LOCKOUT_WINDOW_SECONDS,
     )
-    user = res.scalar_one_or_none()
-    if not user or not verify_password(payload.password, user.password_hash):
+    if not await verify_password_async(payload.password, user.password_hash if user else None) or not user:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid User ID, email, or password")
+    if not user.email_verified:
+        # The password was right, so this is the account's creator: replace a lost or expired link
+        try:
+            await enforce_limit("verify_mail", str(user.id), settings.RATE_LIMIT_PASSWORD_RESET_PER_HOUR, 3600)
+        except HTTPException:
+            pass  # enough links were sent this hour
+        else:
+            await _send_verification(db, user, user.email)
+            await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Confirm your email address first. Check your inbox for the confirmation link.",
+        )
     if not user.is_active:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Account is pending Admin/Super Admin approval",
         )
+    await clear_limit("login_account", str(user.id))
 
-    access_tok, _ = create_token(
-        subject=str(user.id),
-        token_type="access",
-        expires_delta=datetime.timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES),
-        extra_claims={"role": user.role.slug},
-    )
-    refresh_tok, _ = create_token(
-        subject=str(user.id),
-        token_type="refresh",
-        expires_delta=datetime.timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
-    )
-    _set_auth_cookies(response, access_tok, refresh_tok)
-
+    access_tok = _start_session(response, user)
     _, perms = await get_effective_role_and_permissions(db, user)
     teams = await _load_user_teams(db, user.id)
     related_names = await _load_related_user_names(db, user)
@@ -385,7 +547,7 @@ async def login(payload: LoginRequest, response: Response, db: AsyncSession = De
     }
 
 
-@router.post("/refresh")
+@router.post("/refresh", dependencies=[_auth_limit("auth_refresh")])
 async def refresh_session(
     response: Response,
     refresh_token: Optional[str] = Cookie(default=None),
@@ -395,30 +557,33 @@ async def refresh_session(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Refresh token missing")
     try:
         payload = decode_token(refresh_token)
-    except jwt.PyJWTError:
+        user_id = uuid.UUID(payload["sub"])
+    except (jwt.PyJWTError, ValueError):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token")
 
-    if payload.get("type") != "refresh" or await is_token_revoked(payload.get("jti", "")):
+    if payload.get("type") != "refresh" or await is_token_revoked(payload["jti"]):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Refresh session revoked")
 
-    res = await db.execute(select(User).where(User.id == payload["sub"]))
-    user = res.scalar_one_or_none()
-    if not user or not user.is_active:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User inactive")
+    user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+    if not user or not user.is_active or payload.get("ver", 0) != user.token_version:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session expired")
 
-    access_tok, _ = create_token(
-        subject=str(user.id),
-        token_type="access",
-        expires_delta=datetime.timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES),
-        extra_claims={"role": user.role.slug},
-    )
-    new_refresh, _ = create_token(
-        subject=str(user.id),
-        token_type="refresh",
-        expires_delta=datetime.timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
-    )
-    _set_auth_cookies(response, access_tok, new_refresh)
-    return {"status": "success", "access_token": access_tok}
+    remaining = int(payload["exp"] - datetime.datetime.now(datetime.timezone.utc).timestamp())
+    if not await consume_refresh_jti(payload["jti"], remaining):
+        # A rotated token came back: assume it was stolen and end every session of this user
+        user.token_version += 1
+        await record_audit(
+            db,
+            actor=user,
+            action="user.refresh_token_replayed",
+            entity_type="user",
+            entity_id=str(user.id),
+            what_changed=f"Signed '{user.name}' out everywhere after a used refresh token was presented again",
+        )
+        await db.commit()
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Refresh session revoked")
+
+    return {"status": "success", "access_token": _start_session(response, user)}
 
 
 @router.post("/logout")
@@ -426,18 +591,89 @@ async def logout(
     response: Response,
     access_token: Optional[str] = Cookie(default=None),
     refresh_token: Optional[str] = Cookie(default=None),
+    authorization: Optional[str] = Header(default=None),
 ):
-    for tok in (access_token, refresh_token):
-        if tok:
-            try:
-                p = decode_token(tok)
-                ttl = int(p["exp"] - datetime.datetime.now(datetime.timezone.utc).timestamp())
-                await revoke_token_jti(p["jti"], ttl)
-            except Exception:
-                pass
-    response.delete_cookie("access_token")
-    response.delete_cookie("refresh_token")
+    scheme, _, bearer = (authorization or "").partition(" ")
+    for tok in (access_token, refresh_token, bearer.strip() if scheme.lower() == "bearer" else None):
+        if not tok:
+            continue
+        try:
+            p = decode_token(tok)
+        except jwt.PyJWTError:
+            continue
+        ttl = int(p["exp"] - datetime.datetime.now(datetime.timezone.utc).timestamp())
+        await revoke_token_jti(p["jti"], ttl)
+    for cookie in ("access_token", "refresh_token"):
+        response.delete_cookie(cookie, httponly=True, samesite="lax", secure=settings.effective_cookie_secure)
     return {"status": "success"}
+
+
+@router.post("/forgot-password", dependencies=[_auth_limit("auth_forgot")])
+async def forgot_password(payload: ForgotPasswordRequest, db: AsyncSession = Depends(get_db)):
+    """Emails a single-use reset link. The answer never reveals whether the account exists."""
+    clean_email = str(payload.email).lower().strip()
+    await enforce_limit("forgot_account", clean_email, settings.RATE_LIMIT_PASSWORD_RESET_PER_HOUR, 3600)
+    user = (await db.execute(select(User).where(User.email == clean_email))).scalar_one_or_none()
+    if user and user.is_active:
+        token, _ = create_token(
+            subject=str(user.id),
+            token_type="password_reset",
+            expires_delta=datetime.timedelta(minutes=settings.PASSWORD_RESET_EXPIRE_MINUTES),
+            extra_claims={"ver": user.token_version},
+        )
+        # The token sits in the URL fragment, which browsers never send to servers or in Referer
+        link = f"{settings.FRONTEND_BASE_URL}/reset-password#token={token}"
+        await email_dispatcher.dispatch_and_log(
+            db,
+            project_id=None,
+            ticket_id=None,
+            event_type="password_reset",
+            to_emails=[user.email],
+            cc_emails=[],
+            subject="Reset your Opsdesk password",
+            body_text=(
+                f"Hello {user.name},\n\nUse this link to choose a new password. It works once and expires in "
+                f"{settings.PASSWORD_RESET_EXPIRE_MINUTES} minutes:\n\n{link}\n\n"
+                "If you did not request this, you can ignore this email."
+            ),
+            skip_dedup=True,
+        )
+        await db.commit()
+    return {"status": "success", "message": "If that account exists, a reset link has been sent."}
+
+
+@router.post("/reset-password", dependencies=[_auth_limit("auth_reset")])
+async def reset_password(payload: ResetPasswordRequest, db: AsyncSession = Depends(get_db)):
+    invalid = HTTPException(status_code=400, detail="This reset link is invalid or has expired")
+    try:
+        claims = decode_token(payload.token)
+        user_id = uuid.UUID(claims["sub"])
+    except (jwt.PyJWTError, ValueError):
+        raise invalid
+    # Row lock + version check make the link strictly single use
+    user = (await db.execute(select(User).where(User.id == user_id).with_for_update())).scalar_one_or_none()
+    if (
+        claims.get("type") != "password_reset"
+        or not user
+        or not user.is_active
+        or claims.get("ver") != user.token_version
+    ):
+        raise invalid
+
+    user.password_hash = await hash_password_async(payload.new_password)
+    user.token_version += 1
+    user.email_verified = True  # the reset link reached this inbox
+    await record_audit(
+        db,
+        actor=user,
+        action="user.password_reset",
+        entity_type="user",
+        entity_id=str(user.id),
+        what_changed=f"User '{user.name}' reset their password by email",
+    )
+    await db.commit()
+    await clear_limit("login_account", str(user.id))
+    return {"status": "success", "message": "Password updated. You can sign in now."}
 
 
 @router.get("/me")
@@ -451,10 +687,12 @@ async def get_me(user: User = Depends(get_current_user), db: AsyncSession = Depe
 @router.patch("/profile")
 async def update_my_profile(
     payload: ProfileUpdate,
+    response: Response,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     changed_fields: List[str] = []
+    email_pending: Optional[str] = None
 
     if payload.name is not None:
         clean_name = payload.name.strip()
@@ -483,13 +721,26 @@ async def update_my_profile(
     if payload.email is not None:
         clean_email = str(payload.email).lower().strip()
         if clean_email != user.email:
+            # The email receives password resets, so changing it needs the same proof as the password
+            await enforce_limit("email_change", str(user.id), settings.RATE_LIMIT_LOGIN_PER_ACCOUNT, 900)
+            if not payload.current_password or not await verify_password_async(
+                payload.current_password, user.password_hash
+            ):
+                raise HTTPException(status_code=400, detail="Enter your current password to change your email")
             dup_e = (
                 await db.execute(select(User.id).where(User.email == clean_email, User.id != user.id))
             ).scalar_one_or_none()
             if dup_e:
                 raise HTTPException(status_code=400, detail=f"Email '{clean_email}' is already registered")
-            user.email = clean_email
-            changed_fields.append("email")
+            if settings.email_verification_required:
+                # Applied by /verify-email, so a typo cannot lock the user out
+                await _send_verification(db, user, clean_email)
+                email_pending = clean_email
+            else:
+                await _notify_old_address(db, user, clean_email)
+                user.email = clean_email
+                user.token_version += 1  # signs out every other device
+                changed_fields.append("email")
 
     if payload.initials is not None:
         clean_initials = payload.initials.strip().upper()[:4]
@@ -521,9 +772,9 @@ async def update_my_profile(
                 raise HTTPException(status_code=400, detail="Invalid backup assignee ID") from exc
             if backup_uuid == user.id:
                 raise HTTPException(status_code=400, detail="Cannot select yourself as backup assignee")
-            target_res = await db.execute(select(User).where(User.id == backup_uuid, User.is_active.is_(True)))
-            if not target_res.scalar_one_or_none():
-                raise HTTPException(status_code=404, detail="Backup assignee not found")
+            if user.role.dashboard_archetype == "client":
+                raise HTTPException(status_code=403, detail="Client accounts have no backup assignee")
+            await validate_assignee(db, backup_uuid)
             if user.backup_assignee_id != backup_uuid:
                 user.backup_assignee_id = backup_uuid
                 changed_fields.append("backup_assignee")
@@ -560,24 +811,32 @@ async def update_my_profile(
 
     await db.commit()
     await db.refresh(user)
+    if "email" in changed_fields:
+        _start_session(response, user)
     _, perms = await get_effective_role_and_permissions(db, user)
     teams = await _load_user_teams(db, user.id)
     related_names = await _load_related_user_names(db, user)
-    return {"status": "success", "user": _serialize_user_profile(user, perms, teams, related_names)}
+    return {
+        "status": "success",
+        "email_pending": email_pending,
+        "user": _serialize_user_profile(user, perms, teams, related_names),
+    }
 
 
-@router.post("/change-password")
+@router.post("/change-password", dependencies=[_auth_limit("auth_change_password")])
 async def change_my_password(
     payload: ChangePasswordRequest,
+    response: Response,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    if not verify_password(payload.current_password, user.password_hash):
+    if not await verify_password_async(payload.current_password, user.password_hash):
         raise HTTPException(status_code=400, detail="Current password is incorrect")
     if payload.current_password == payload.new_password:
         raise HTTPException(status_code=400, detail="New password must differ from current password")
 
-    user.password_hash = hash_password(payload.new_password)
+    user.password_hash = await hash_password_async(payload.new_password)
+    user.token_version += 1  # signs out every other device
     await record_audit(
         db,
         actor=user,
@@ -587,6 +846,8 @@ async def change_my_password(
         what_changed=f"User '{user.name}' changed their account password",
     )
     await db.commit()
+    await db.refresh(user)
+    _start_session(response, user)
     return {"status": "success", "message": "Password updated successfully"}
 
 
@@ -602,6 +863,8 @@ async def update_preferences(
     if payload.column_filters is not None:
         cf = dict(prefs.get("column_filters") or {})
         cf.update(payload.column_filters)
+        if len(cf) > MAX_COLUMN_FILTERS:
+            raise HTTPException(status_code=400, detail="Too many saved column filters")
         prefs["column_filters"] = cf
     user.preferences = prefs
     if payload.availability in ("available", "on_break", "offline", "on_leave"):

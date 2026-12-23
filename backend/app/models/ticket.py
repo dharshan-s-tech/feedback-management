@@ -3,7 +3,20 @@ import datetime
 import uuid
 from typing import Any, List, Optional
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Identity, Integer, String, Text, func
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    Date,
+    DateTime,
+    ForeignKey,
+    Identity,
+    Index,
+    Integer,
+    String,
+    Text,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -174,6 +187,9 @@ class Attachment(Base):
 
 class EmailDeliveryLog(Base):
     __tablename__ = "email_delivery_logs"
+    __table_args__ = (
+        Index("ix_email_delivery_logs_outbox", "next_attempt_at", postgresql_where=text("status = 'queued'")),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     project_id: Mapped[Optional[uuid.UUID]] = mapped_column(
@@ -189,6 +205,9 @@ class EmailDeliveryLog(Base):
     cc_emails: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
     subject: Mapped[str] = mapped_column(String(300), nullable=False)
     body_text: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    body_html: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Outbox: rows with status "queued" are delivered by the worker once next_attempt_at has passed
+    next_attempt_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="simulated")
     error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
@@ -220,6 +239,9 @@ class AuditLog(Base):
     what_changed: Mapped[str] = mapped_column(Text, nullable=False)
     details_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     chain_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    # Strict append order (timestamps can tie) and the hash formula used for this row
+    seq: Mapped[int] = mapped_column(BigInteger, Identity(start=1), unique=True, nullable=False)
+    hash_version: Mapped[int] = mapped_column(Integer, nullable=False, default=2, server_default="1")
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
     )

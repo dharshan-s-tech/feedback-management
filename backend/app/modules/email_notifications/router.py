@@ -3,15 +3,17 @@ import uuid
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import check_project_permission, get_current_user, require_permission
+from app.core.deps import check_project_permission, get_current_user, require_permission, require_staff, scope_to_projects
+from app.core.config import settings
+from app.core.rate_limit import rate_limit
 from app.db.session import get_db
 from app.models import EmailDeliveryLog, EmailRoutingRule, Project, ProjectModule, SourceMailbox, User
 from app.services.audit_service import record_audit
-from app.services.email_service import email_dispatcher
+from app.services.email_service import SENSITIVE_EVENTS, email_dispatcher
 
 router = APIRouter(tags=["Email Management & Delivery Log"])
 
@@ -19,9 +21,9 @@ router = APIRouter(tags=["Email Management & Delivery Log"])
 class EmailRouteUpsert(BaseModel):
     module_id: Optional[uuid.UUID] = None
     leader_user_id: Optional[uuid.UUID] = None
-    leader_name: str = Field(..., min_length=1)
-    to_emails: List[str] = Field(default_factory=list)
-    cc_emails: List[str] = Field(default_factory=list)
+    leader_name: str = Field(..., min_length=1, max_length=120)
+    to_emails: List[EmailStr] = Field(default_factory=list, max_length=50)
+    cc_emails: List[EmailStr] = Field(default_factory=list, max_length=50)
     notify_on_new_feedback: bool = True
     notify_on_status_change: bool = True
     notify_on_assignment: bool = True
@@ -30,16 +32,16 @@ class EmailRouteUpsert(BaseModel):
 
 class MailboxSetupPayload(BaseModel):
     project_id: Optional[uuid.UUID] = None
-    provider: str = "gmail_oauth"
-    mailbox_address: str
+    provider: str = Field("webhook", max_length=32)
+    mailbox_address: EmailStr
     polling_interval_seconds: int = Field(60, ge=15, le=3600)
     is_active: bool = True
 
 
 class TestEmailPayload(BaseModel):
-    to_email: str
-    subject: Optional[str] = None
-    body: Optional[str] = None
+    to_email: EmailStr
+    subject: Optional[str] = Field(None, max_length=200)
+    body: Optional[str] = Field(None, max_length=5000)
 
 
 @router.get("/projects/{project_id}/email-routes")
@@ -95,6 +97,13 @@ async def upsert_project_email_route(
         raise HTTPException(status_code=404, detail="Project not found")
     await check_project_permission(db, user, proj, "email_route:manage")
 
+    if payload.module_id:
+        owned = await db.execute(
+            select(ProjectModule.id).where(ProjectModule.id == payload.module_id, ProjectModule.project_id == proj.id)
+        )
+        if owned.scalar_one_or_none() is None:
+            raise HTTPException(status_code=400, detail="Module does not belong to selected project")
+
     stmt = select(EmailRoutingRule).where(EmailRoutingRule.project_id == proj.id)
     if payload.module_id:
         stmt = stmt.where(EmailRoutingRule.module_id == payload.module_id)
@@ -146,7 +155,7 @@ async def upsert_project_email_route(
 
 
 @router.get("/notifications/provider")
-async def get_provider_status(_: User = Depends(get_current_user)):
+async def get_provider_status(_: User = Depends(require_staff)):
     return {"status": "success", "provider": email_dispatcher.get_provider_details()}
 
 
@@ -208,7 +217,10 @@ async def upsert_source_mailbox(
     return {"status": "success"}
 
 
-@router.post("/notifications/test-email")
+@router.post(
+    "/notifications/test-email",
+    dependencies=[Depends(rate_limit("test_email", lambda: settings.RATE_LIMIT_AUTH_PER_MINUTE))],
+)
 async def send_test_email(
     payload: TestEmailPayload,
     actor: User = Depends(require_permission("email_route:manage")),
@@ -225,8 +237,11 @@ async def send_test_email(
         body_text=payload.body or "Outbound email delivery verification from Opsdesk.",
         skip_dedup=True,
     )
+    if log.status == "queued":
+        # An operator is waiting for the verdict, so deliver now instead of leaving it to the worker
+        await email_dispatcher.deliver(db, log)
     await db.commit()
-    return {"status": "success", "delivery_status": log.status, "log_id": str(log.id)}
+    return {"status": "success", "error": log.error_message, "delivery_status": log.status, "log_id": str(log.id)}
 
 
 @router.get("/notifications/email-logs")
@@ -234,10 +249,10 @@ async def list_email_logs(
     project_id: Optional[uuid.UUID] = Query(None),
     status_filter: Optional[str] = Query(None),
     limit: int = Query(50, ge=1, le=200),
-    _: User = Depends(require_permission("email_log:view")),
+    user: User = Depends(require_permission("email_log:view")),
     db: AsyncSession = Depends(get_db),
 ):
-    stmt = select(EmailDeliveryLog)
+    stmt = await scope_to_projects(db, user, select(EmailDeliveryLog), EmailDeliveryLog.project_id)
     if project_id:
         stmt = stmt.where(EmailDeliveryLog.project_id == project_id)
     if status_filter:
@@ -268,21 +283,30 @@ async def list_email_logs(
 async def retry_email_log(
     log_id: uuid.UUID,
     actor: User = Depends(require_permission("email_log:view")),
+    _: User = Depends(require_permission("email_route:manage")),  # resending is a write, viewing is not enough
     db: AsyncSession = Depends(get_db),
 ):
-    orig = (await db.execute(select(EmailDeliveryLog).where(EmailDeliveryLog.id == log_id))).scalar_one_or_none()
+    stmt = await scope_to_projects(db, actor, select(EmailDeliveryLog), EmailDeliveryLog.project_id)
+    orig = (await db.execute(stmt.where(EmailDeliveryLog.id == log_id))).scalar_one_or_none()
     if not orig:
         raise HTTPException(status_code=404, detail="Email log not found")
+    if orig.direction != "outbound":
+        raise HTTPException(status_code=400, detail="Only outbound emails can be retried")
+    if orig.event_type.removeprefix("retry:") in SENSITIVE_EVENTS:
+        raise HTTPException(status_code=400, detail="This email contained a one-time link and cannot be resent")
+    if orig.status == "queued":
+        raise HTTPException(status_code=409, detail="This email is still waiting for delivery")
 
     retried = await email_dispatcher.dispatch_and_log(
         db,
         project_id=orig.project_id,
         ticket_id=orig.ticket_id,
-        event_type=f"retry:{orig.event_type}",
+        event_type=f"retry:{orig.event_type.removeprefix('retry:')}",
         to_emails=orig.to_emails,
         cc_emails=orig.cc_emails,
         subject=orig.subject,
         body_text=orig.body_text,
+        html_content=orig.body_html,
         skip_dedup=True,
     )
     await record_audit(

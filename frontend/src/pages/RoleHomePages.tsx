@@ -122,7 +122,7 @@ export const ClientPortalPage: React.FC<{
   });
   const projects = projectsRes?.data || [];
 
-  const { data: ticketsRes } = useQuery({
+  const { data: ticketsRes, isLoading, error } = useQuery({
     queryKey: ['tickets', 'client-home'],
     queryFn: () => apiFetch<{ data: TicketRow[] }>('/tickets?page_size=15'),
   });
@@ -195,6 +195,13 @@ export const ClientPortalPage: React.FC<{
             </tr>
           </thead>
           <tbody>
+            {tickets.length === 0 && (
+              <tr>
+                <td colSpan={7} style={{ textAlign: 'center', padding: '24px', color: 'var(--text-subtle)' }}>
+                  {isLoading ? 'Loading...' : error ? error.message : 'No observations yet.'}
+                </td>
+              </tr>
+            )}
             {tickets.map((t) => (
               <tr key={t.id} className="clickable" onClick={() => onSelectTicket(t.id)}>
                 <td className="font-mono" style={{ fontWeight: 700, color: 'var(--primary)' }}>{t.serial_no}</td>

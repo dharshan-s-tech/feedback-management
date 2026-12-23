@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { UserPlus, Users, X } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { useAuthConfig } from '../lib/authConfig';
 import { useModalEntrance, useStaggerEntrance } from '../lib/motion';
 
 interface UserRow {
@@ -28,6 +29,7 @@ export const PeopleAndTeamsPage: React.FC = () => {
   const [showAddUser, setShowAddUser] = useState(false);
   const [showAddTeam, setShowAddTeam] = useState(false);
   const [msg, setMsg] = useState('');
+  const [error, setError] = useState('');
 
   const { data: usersRes, refetch: refetchUsers } = useQuery({
     queryKey: ['rbac-users', 'all'],
@@ -49,12 +51,28 @@ export const PeopleAndTeamsPage: React.FC = () => {
   const animRef = useStaggerEntrance('.ppl-anim', [tab]);
 
   const handleToggleActive = async (userId: string, activate: boolean) => {
-    await apiFetch(`/rbac/users/${userId}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ is_active: activate }),
-    });
-    await refetchUsers();
-    setMsg(activate ? 'Account approved and activated.' : 'Account deactivated.');
+    setError('');
+    try {
+      await apiFetch(`/rbac/users/${userId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ is_active: activate }),
+      });
+      await refetchUsers();
+      setMsg(activate ? 'Account approved and activated.' : 'Account deactivated.');
+    } catch (err: any) {
+      setError(err.message || 'Update failed');
+    }
+  };
+
+  const handleResetPassword = async (u: UserRow) => {
+    if (!window.confirm(`Reset the password of ${u.name}? They will be signed out everywhere.`)) return;
+    setError('');
+    try {
+      const res = await apiFetch<{ temporary_password: string }>(`/rbac/users/${u.id}/reset-password`, { method: 'POST' });
+      setMsg(`Temporary password for ${u.email} (shown once): ${res.temporary_password}`);
+    } catch (err: any) {
+      setError(err.message || 'Reset failed');
+    }
   };
 
   return (
@@ -79,6 +97,12 @@ export const PeopleAndTeamsPage: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {error && (
+        <div role="alert" className="ops-card" style={{ marginBottom: '14px', padding: '10px 14px', color: 'var(--urgent-text)', fontSize: '12.5px', fontWeight: 600 }}>
+          {error}
+        </div>
+      )}
 
       {msg && (
         <div className="ops-card ppl-anim" style={{ marginBottom: '14px', padding: '10px 14px', borderColor: 'var(--resolved-dot)', fontSize: '12.5px', fontWeight: 600 }}>
@@ -125,9 +149,14 @@ export const PeopleAndTeamsPage: React.FC = () => {
                   <td className="font-mono">{u.active_tickets}</td>
                   <td>
                     {u.role.slug !== 'super_admin' && (
-                      <button type="button" onClick={() => handleToggleActive(u.id, !u.is_active)} className="btn-secondary" style={{ padding: '3px 9px', fontSize: '11.5px' }}>
-                        {u.is_active ? 'Deactivate' : 'Activate'}
-                      </button>
+                      <div style={{ display: 'flex', gap: '6px' }}>
+                        <button type="button" onClick={() => handleToggleActive(u.id, !u.is_active)} className="btn-secondary" style={{ padding: '3px 9px', fontSize: '11.5px' }}>
+                          {u.is_active ? 'Deactivate' : 'Activate'}
+                        </button>
+                        <button type="button" onClick={() => handleResetPassword(u)} className="btn-secondary" style={{ padding: '3px 9px', fontSize: '11.5px' }}>
+                          Reset password
+                        </button>
+                      </div>
                     )}
                   </td>
                 </tr>
@@ -161,10 +190,10 @@ export const PeopleAndTeamsPage: React.FC = () => {
           roles={roles}
           managers={users.filter((u) => u.is_active && u.role.dashboard_archetype !== 'client')}
           onClose={() => setShowAddUser(false)}
-          onCreated={async () => {
+          onCreated={async (temporaryPassword) => {
             await refetchUsers();
             setShowAddUser(false);
-            setMsg('User added.');
+            setMsg(temporaryPassword ? `User added. Temporary password (shown once): ${temporaryPassword}` : 'User added.');
           }}
         />
       )}
@@ -188,32 +217,39 @@ const AddUserModal: React.FC<{
   roles: Array<{ id: string; name: string }>;
   managers: UserRow[];
   onClose: () => void;
-  onCreated: () => Promise<void>;
+  onCreated: (temporaryPassword?: string | null) => Promise<void>;
 }> = ({ roles, managers, onClose, onCreated }) => {
   const modalRef = useModalEntrance();
   const [name, setName] = useState('');
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('Opsdesk@2026');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  const minLength = useAuthConfig().data?.password_min_length ?? 10;
   const [roleId, setRoleId] = useState(roles[0]?.id || '');
   const [seniority, setSeniority] = useState('junior');
   const [reportsTo, setReportsTo] = useState('');
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    await apiFetch('/rbac/users', {
-      method: 'POST',
-      body: JSON.stringify({
-        name,
-        username: username.trim() || undefined,
-        email,
-        password,
-        role_id: roleId || roles[0]?.id,
-        seniority,
-        reports_to_id: reportsTo || null,
-      }),
-    });
-    await onCreated();
+    setError('');
+    try {
+      const res = await apiFetch<{ temporary_password?: string | null }>('/rbac/users', {
+        method: 'POST',
+        body: JSON.stringify({
+          name,
+          username: username.trim() || undefined,
+          email,
+          password: password || undefined,
+          role_id: roleId || roles[0]?.id,
+          seniority,
+          reports_to_id: reportsTo || null,
+        }),
+      });
+      await onCreated(res.temporary_password);
+    } catch (err: any) {
+      setError(err.message || 'Could not create the user');
+    }
   };
 
   return (
@@ -221,13 +257,13 @@ const AddUserModal: React.FC<{
       <div ref={modalRef} className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '460px', padding: '24px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
           <h2 style={{ fontSize: '18px', fontWeight: 700 }}>Add User</h2>
-          <button type="button" onClick={onClose} style={{ background: 'none', border: 'none', cursor: 'pointer' }}><X size={18} /></button>
+          <button aria-label="Close" type="button" onClick={onClose} style={{ background: 'none', border: 'none', cursor: 'pointer' }}><X size={18} /></button>
         </div>
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '13px' }}>
           <input type="text" required value={name} onChange={(e) => setName(e.target.value)} placeholder="Full Name" style={{ height: '36px', padding: '0 10px' }} />
           <input type="text" value={username} onChange={(e) => setUsername(e.target.value)} placeholder="User ID (optional login username)" style={{ height: '36px', padding: '0 10px' }} />
           <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Email" style={{ height: '36px', padding: '0 10px' }} />
-          <input type="password" required minLength={6} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Initial Password" style={{ height: '36px', padding: '0 10px' }} />
+          <input type="password" autoComplete="new-password" minLength={minLength} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Initial password (blank = generate one)" style={{ height: '36px', padding: '0 10px' }} />
           <select value={roleId} onChange={(e) => setRoleId(e.target.value)} style={{ height: '36px', padding: '0 8px' }}>
             {roles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
           </select>
@@ -243,6 +279,7 @@ const AddUserModal: React.FC<{
               {managers.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
             </select>
           </div>
+          {error && <div role="alert" style={{ color: 'var(--urgent-text)' }}>{error}</div>}
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '6px' }}>
             <button type="button" onClick={onClose} className="btn-secondary">Cancel</button>
             <button type="submit" className="btn-primary">Create User</button>
@@ -277,7 +314,7 @@ const AddTeamModal: React.FC<{
       <div ref={modalRef} className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '460px', padding: '24px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
           <h2 style={{ fontSize: '18px', fontWeight: 700 }}>Create Team</h2>
-          <button type="button" onClick={onClose} style={{ background: 'none', border: 'none', cursor: 'pointer' }}><X size={18} /></button>
+          <button aria-label="Close" type="button" onClick={onClose} style={{ background: 'none', border: 'none', cursor: 'pointer' }}><X size={18} /></button>
         </div>
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '13px' }}>
           <input type="text" required value={name} onChange={(e) => setName(e.target.value)} placeholder="Team Name (e.g. Web Squad)" style={{ height: '36px', padding: '0 10px' }} />

@@ -160,32 +160,75 @@ export interface TicketRow {
   }>;
 }
 
-export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+export const API_BASE: string = import.meta.env.VITE_API_BASE_PATH || '/api/v1';
+
+let refreshInFlight: Promise<boolean> | null = null;
+
+// Parallel requests that hit an expired access token share a single refresh call
+const refreshSession = (): Promise<boolean> => {
+  refreshInFlight ??= fetch(`${API_BASE}/auth/refresh`, { method: 'POST', credentials: 'include' })
+    .then((res) => res.ok)
+    .catch(() => false)
+    .finally(() => {
+      refreshInFlight = null;
+    });
+  return refreshInFlight;
+};
+
+const NO_REFRESH = ['/auth/login', '/auth/logout', '/auth/refresh', '/auth/register', '/auth/setup', '/auth/forgot-password', '/auth/reset-password', '/auth/verify-email'];
+
+const errorDetail = (body: unknown, fallback: string): string => {
+  const detail = (body as { detail?: unknown } | null)?.detail;
+  if (typeof detail === 'string') return detail;
+  if (Array.isArray(detail)) {
+    const messages = detail.map((d: { msg?: string }) => d?.msg?.replace(/^Value error, /, '')).filter(Boolean);
+    if (messages.length) return messages.join('. ');
+  }
+  return (detail as { message?: string } | undefined)?.message || fallback;
+};
+
+export class ApiError extends Error {}
+
+const inFlight = new Map<string, Promise<unknown>>();
+
+// A double click sends the same write twice; the second call joins the first instead
+export function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const method = init?.method ?? 'GET';
+  if (method === 'GET' || init?.body instanceof FormData) return request<T>(path, init);
+  const key = `${method} ${path} ${init?.body ?? ''}`;
+  let pending = inFlight.get(key) as Promise<T> | undefined;
+  if (!pending) {
+    pending = request<T>(path, init).finally(() => inFlight.delete(key));
+    inFlight.set(key, pending);
+  }
+  return pending;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const isFormData = init?.body instanceof FormData;
   const headers: Record<string, string> = isFormData
     ? {}
     : { 'Content-Type': 'application/json' };
 
-  const res = await fetch(`/api/v1${path}`, {
-    credentials: 'include',
-    ...init,
-    headers: {
-      ...headers,
-      ...(init?.headers as Record<string, string> | undefined),
-    },
-  });
+  const send = () =>
+    fetch(`${API_BASE}${path}`, {
+      credentials: 'include',
+      ...init,
+      headers: {
+        ...headers,
+        ...(init?.headers as Record<string, string> | undefined),
+      },
+    });
 
-  if (!res.ok) {
-    let detail = `HTTP ${res.status}`;
-    try {
-      const err = await res.json();
-      if (typeof err.detail === 'string') detail = err.detail;
-      else if (err.detail?.message) detail = err.detail.message;
-    } catch {
-      // ignore parse failure
-    }
-    throw new Error(detail);
+  let res = await send();
+  if (res.status === 401 && !NO_REFRESH.some((p) => path.startsWith(p)) && (await refreshSession())) {
+    res = await send();
   }
 
-  return res.json() as Promise<T>;
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new ApiError(errorDetail(body, `HTTP ${res.status}`));
+  }
+
+  return (res.status === 204 ? undefined : await res.json()) as T;
 }

@@ -60,6 +60,6 @@
 | Req ID | Feature | Functional Specification |
 | :--- | :--- | :--- |
 | **FR-6.1** | Module Email Routing & Logs | Per-project `email_routes` store module `leader_name`, `to_emails`, `cc_emails`, and trigger toggles; all sends log to `email_delivery_logs` with manual retry (`POST /notifications/email-logs/{id}/retry`). |
-| **FR-6.2** | Inbound Email Webhook | `POST /webhooks/email/inbound` deduplicates payloads in Redis (`60s`), resolves project/thread, strips quoted email history, and creates tickets/comments. |
+| **FR-6.2** | Inbound Email Webhook | `POST /webhooks/email/inbound` verifies an HMAC over timestamp and body, deduplicates by `Message-ID`, resolves project/thread, strips quoted email history, and creates tickets/comments. |
 | **FR-6.3** | Evidence Vault | `POST /evidence/upload` validates file MIME/size (`50 MB` max), runs optional ClamAV scan, stores binaries in private storage, and serves files via HMAC-signed URLs (`GET /evidence/{id}/download-url`). |
 | **FR-6.4** | Audit Trail & Soft-Delete Recovery | `GET /audit-logs` supports ID tracing (`e.g. 101, 102`), action/module/date filtering, CSV export (`/audit-logs/export.csv`), integrity check (`/audit-logs/verify`), and ticket restore (`POST /audit-logs/recover/{ticket_id}`). |

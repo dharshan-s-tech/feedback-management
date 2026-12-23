@@ -1,17 +1,24 @@
 from __future__ import annotations
 import datetime
+import asyncio
 import logging
+import os
+from pathlib import Path
 
 from arq.connections import RedisSettings
 from arq.cron import cron
 from sqlalchemy import or_, select
 
 from app.core.config import settings
+from app.core.logging import configure_logging
 from app.db.session import AsyncSessionLocal
-from app.models import Ticket, WorkflowStatus
+from app.models import Attachment, Ticket, WorkflowStatus
+from app.modules.evidence_vault.router import vault_path
+from app.modules.evidence_vault.scanner import ClamAVScanner, ScanVerdict
 from app.services.audit_service import record_audit
 from app.services.email_service import email_dispatcher
 
+configure_logging()
 logger = logging.getLogger("opsdesk.worker")
 
 
@@ -40,6 +47,7 @@ async def auto_close_released_tickets(ctx) -> int:
                     select(WorkflowStatus)
                     .where(
                         WorkflowStatus.name == src_status.auto_target_status_name,
+                        WorkflowStatus.status == "active",
                         or_(WorkflowStatus.project_id == src_status.project_id, WorkflowStatus.project_id.is_(None)),
                     )
                     .order_by(WorkflowStatus.project_id.desc().nullslast())
@@ -89,6 +97,57 @@ async def auto_close_released_tickets(ctx) -> int:
     return transitioned
 
 
+async def deliver_queued_emails(ctx) -> int:
+    """Drains the email outbox."""
+    async with AsyncSessionLocal() as db:
+        return await email_dispatcher.deliver_queued(db)
+
+
+async def rescan_quarantined_evidence(ctx) -> int:
+    """Scans files that were quarantined because ClamAV was unreachable at upload time."""
+    released = 0
+    async with AsyncSessionLocal() as db:
+        pending = (
+            await db.execute(
+                select(Attachment)
+                .where(Attachment.scan_verdict == ScanVerdict.UNAVAILABLE.value)
+                .order_by(Attachment.created_at.asc())
+                .limit(20)
+            )
+        ).scalars().all()
+        for att in pending:
+            path = vault_path(att.storage_key)
+            try:
+                data = await asyncio.to_thread(Path(path).read_bytes)
+            except FileNotFoundError:
+                continue
+            result = await ClamAVScanner().scan_bytes(data, att.file_name)
+            if result.verdict == ScanVerdict.UNAVAILABLE:
+                break  # still down, try again on the next run
+            att.scan_verdict = result.verdict.value
+            released += result.verdict == ScanVerdict.CLEAN
+            if result.verdict != ScanVerdict.CLEAN:
+                os.unlink(path)
+            await record_audit(
+                db,
+                actor=None,
+                actor_name_override="ARQ Automation",
+                actor_role_override="Background Worker",
+                action="evidence.rescanned",
+                entity_type="attachment",
+                entity_id=str(att.id),
+                ticket_id=att.ticket_id,
+                what_changed=f"Rescanned evidence '{att.file_name}' (verdict={att.scan_verdict})",
+            )
+            await db.commit()
+    return released
+
+
 class WorkerSettings:
     redis_settings = RedisSettings.from_dsn(settings.REDIS_URL)
-    cron_jobs = [cron(auto_close_released_tickets, minute={0, 15, 30, 45})]
+    health_check_interval = 30
+    cron_jobs = [
+        cron(auto_close_released_tickets, minute=set(range(0, 60, settings.AUTO_CLOSE_INTERVAL_MINUTES))),
+        cron(deliver_queued_emails, second=set(range(0, 60, settings.EMAIL_DELIVERY_INTERVAL_SECONDS)), timeout=900),
+        cron(rescan_quarantined_evidence, minute=set(range(0, 60, 5)), timeout=900),
+    ]

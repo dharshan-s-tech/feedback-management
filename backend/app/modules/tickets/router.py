@@ -1,7 +1,7 @@
 from __future__ import annotations
+import asyncio
 import datetime
 import io
-import secrets
 import uuid
 from typing import Any, Dict, List, Optional
 
@@ -11,12 +11,20 @@ from pydantic import BaseModel, Field
 from sqlalchemy import and_, asc, case, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.deps import (
+    assert_any_permission,
     check_project_permission,
     get_accessible_projects_query,
     get_current_user,
     get_effective_role_and_permissions,
+    has_any,
+    load_ticket_for_user,
+    validate_assignee,
+    validate_team,
 )
+from app.core.rate_limit import rate_limit
+from app.core.sanitizer import spreadsheet_safe
 from app.db.session import get_db
 from app.models import (
     Attachment,
@@ -26,7 +34,6 @@ from app.models import (
     Project,
     ProjectCategory,
     ProjectModule,
-    Team,
     Ticket,
     TicketComment,
     User,
@@ -34,8 +41,12 @@ from app.models import (
 )
 from app.services.audit_service import record_audit
 from app.services.email_service import email_dispatcher
+from app.services.ticket_service import find_initial_status, generate_ticket_number, generate_ticket_token
 
 router = APIRouter(tags=["Manual Ticketing, Feedback & Meeting Notes"])
+
+
+TEXT_LIMIT = 50_000
 
 
 class TicketCreate(BaseModel):
@@ -44,13 +55,13 @@ class TicketCreate(BaseModel):
     category_id: Optional[uuid.UUID] = None
     severity: str = Field("medium", pattern="^(critical|high|medium|low)$")
     subject: str = Field(..., min_length=3, max_length=240)
-    original_description: str = Field(..., min_length=3)
-    bs_translated_brief: Optional[str] = None
+    original_description: str = Field(..., min_length=3, max_length=TEXT_LIMIT)
+    bs_translated_brief: Optional[str] = Field(None, max_length=TEXT_LIMIT)
     is_client_visible: bool = True
     deadline_date: Optional[datetime.date] = None
     assigned_team_id: Optional[uuid.UUID] = None
     action_owner_id: Optional[uuid.UUID] = None
-    source: Optional[str] = None
+    source: Optional[str] = Field(None, max_length=32)
     custom_fields: Dict[str, Any] = Field(default_factory=dict)
 
 
@@ -59,29 +70,29 @@ class TicketUpdate(BaseModel):
     category_id: Optional[uuid.UUID] = None
     status_id: Optional[uuid.UUID] = None
     severity: Optional[str] = Field(None, pattern="^(critical|high|medium|low)$")
-    subject: Optional[str] = None
-    bs_translated_brief: Optional[str] = None
-    remarks: Optional[str] = None
-    client_status_note: Optional[str] = None
+    subject: Optional[str] = Field(None, min_length=3, max_length=240)
+    bs_translated_brief: Optional[str] = Field(None, max_length=TEXT_LIMIT)
+    remarks: Optional[str] = Field(None, max_length=TEXT_LIMIT)
+    client_status_note: Optional[str] = Field(None, max_length=TEXT_LIMIT)
     is_client_visible: Optional[bool] = None
     is_blocked: Optional[bool] = None
-    blocker_reason: Optional[str] = None
+    blocker_reason: Optional[str] = Field(None, max_length=TEXT_LIMIT)
     deadline_date: Optional[datetime.date] = None
     assigned_team_id: Optional[uuid.UUID] = None
     action_owner_id: Optional[uuid.UUID] = None
 
 
 class BulkTicketUpdate(BaseModel):
-    ticket_ids: List[uuid.UUID] = Field(..., min_length=1)
+    ticket_ids: List[uuid.UUID] = Field(..., min_length=1, max_length=500)
     status_id: Optional[uuid.UUID] = None
     action_owner_id: Optional[uuid.UUID] = None
     assigned_team_id: Optional[uuid.UUID] = None
     deadline_date: Optional[datetime.date] = None
-    remarks: Optional[str] = None
+    remarks: Optional[str] = Field(None, max_length=TEXT_LIMIT)
 
 
 class CommentCreate(BaseModel):
-    content: str = Field(..., min_length=1)
+    content: str = Field(..., min_length=1, max_length=TEXT_LIMIT)
     visibility: str = Field("client_public", pattern="^(client_public|bs_internal|dev_internal)$")
     is_clarification_request: bool = False
 
@@ -90,7 +101,7 @@ class MeetingNoteCreate(BaseModel):
     title: str = Field(..., min_length=3, max_length=200)
     meeting_date: Optional[datetime.datetime] = None
     attendees: List[str] = Field(default_factory=list)
-    summary: str = Field(..., min_length=3)
+    summary: str = Field(..., min_length=3, max_length=TEXT_LIMIT)
     action_items: List[Dict[str, Any]] = Field(default_factory=list)
     ticket_ids: List[uuid.UUID] = Field(default_factory=list)
 
@@ -167,6 +178,11 @@ async def _build_filtered_ticket_stmt(
     return stmt, role
 
 
+def _visible(taxonomy, is_client: bool) -> bool:
+    """Internal-only module and category names stay hidden from clients."""
+    return not is_client or taxonomy.visibility != "internal_only"
+
+
 async def _serialize_ticket_row(
     db: AsyncSession,
     row,
@@ -190,12 +206,12 @@ async def _serialize_ticket_row(
         "ticket_number": t.ticket_number,
         "ticket_token": t.ticket_token,
         "project": {"id": str(p.id), "code": p.code, "name": p.name, "space_type": p.space_type},
-        "module": {"id": str(mod.id), "name": mod.name} if mod else None,
-        "category": {"id": str(cat.id), "name": cat.name} if cat else None,
+        "module": {"id": str(mod.id), "name": mod.name} if mod and _visible(mod, is_client) else None,
+        "category": {"id": str(cat.id), "name": cat.name} if cat and _visible(cat, is_client) else None,
         "status": {
             "id": str(ws.id),
             "name": ws.client_label if is_client else ws.name,
-            "raw_name": ws.name,
+            "raw_name": ws.client_label if is_client else ws.name,
             "client_label": ws.client_label,
             "is_closed": ws.is_closed,
             "is_aging": ws.is_aging,
@@ -216,7 +232,7 @@ async def _serialize_ticket_row(
         "deadline_date": t.deadline_date.isoformat() if t.deadline_date else None,
         "raised_by_name": t.raised_by_name,
         "assigned_team_id": str(t.assigned_team_id) if t.assigned_team_id else None,
-        "custom_fields": t.custom_fields or {},
+        "custom_fields": {k: v for k, v in (t.custom_fields or {}).items() if not (is_client and k == "reporter_email")},
         "action_owner": (
             None
             if is_client or not owner
@@ -356,7 +372,7 @@ async def get_survey_charts(
     db: AsyncSession = Depends(get_db),
 ):
     """Live Survey Charts computed directly from the active filter selection."""
-    stmt, _ = await _build_filtered_ticket_stmt(
+    stmt, role = await _build_filtered_ticket_stmt(
         db,
         user,
         project_id=project_id,
@@ -368,31 +384,37 @@ async def get_survey_charts(
         date_from=date_from,
         date_to=date_to,
     )
-    rows = (await db.execute(stmt)).all()
+    is_client = role.dashboard_archetype == "client"
+    _, perms = await get_effective_role_and_permissions(db, user, project_id)
+    assert_any_permission(user, perms, "survey:view")
 
-    by_module: Dict[str, int] = {}
-    by_severity: Dict[str, int] = {"critical": 0, "high": 0, "medium": 0, "low": 0}
-    by_status: Dict[str, int] = {}
-    by_date: Dict[str, int] = {}
+    hidden = and_(ProjectModule.visibility == "internal_only", is_client)
+    module_name = case((ProjectModule.id.is_(None), "Unassigned Module"), (hidden, "Other"), else_=ProjectModule.name)
+    status_name = WorkflowStatus.client_label if is_client else WorkflowStatus.name
 
-    for t, _p, mod, _cat, ws, _owner in rows:
-        m_name = mod.name if mod else "Unassigned Module"
-        by_module[m_name] = by_module.get(m_name, 0) + 1
-        by_severity[t.severity] = by_severity.get(t.severity, 0) + 1
-        by_status[ws.name] = by_status.get(ws.name, 0) + 1
-        d_key = t.created_at.date().isoformat()
-        by_date[d_key] = by_date.get(d_key, 0) + 1
+    async def count_by(column) -> List[tuple[Any, int]]:
+        label = column.label("bucket")
+        grouped = stmt.with_only_columns(label, func.count(Ticket.id)).group_by(label)
+        return [(k, n) for k, n in (await db.execute(grouped)).all()]
+
+    by_module = await count_by(module_name)
+    by_severity = {"critical": 0, "high": 0, "medium": 0, "low": 0, **dict(await count_by(Ticket.severity))}
+    by_status = await count_by(status_name)
+    by_date = await count_by(func.date(Ticket.created_at))
 
     return {
-        "total": len(rows),
-        "by_module": [{"name": k, "count": v} for k, v in sorted(by_module.items(), key=lambda x: -x[1])],
+        "total": sum(by_severity.values()),
+        "by_module": [{"name": k, "count": v} for k, v in sorted(by_module, key=lambda x: -x[1])],
         "by_severity": [{"name": k, "count": v} for k, v in by_severity.items()],
-        "by_status": [{"name": k, "count": v} for k, v in by_status.items()],
-        "by_date": [{"date": k, "count": v} for k, v in sorted(by_date.items())],
+        "by_status": [{"name": k, "count": v} for k, v in by_status],
+        "by_date": [{"date": k.isoformat(), "count": v} for k, v in sorted(by_date)],
     }
 
 
-@router.get("/tickets/export.xlsx")
+@router.get(
+    "/tickets/export.xlsx",
+    dependencies=[Depends(rate_limit("export", lambda: settings.RATE_LIMIT_EXPORT_PER_MINUTE))],
+)
 async def export_tickets_excel(
     project_id: Optional[uuid.UUID] = Query(None),
     space_type: Optional[str] = Query(None),
@@ -413,12 +435,10 @@ async def export_tickets_excel(
         status_id=status_id,
         search=search,
     )
-    rows = (await db.execute(stmt.order_by(desc(Ticket.serial_no)).limit(2000))).all()
+    _, perms = await get_effective_role_and_permissions(db, user, project_id)
+    assert_any_permission(user, perms, "export:excel")
+    rows = (await db.execute(stmt.order_by(desc(Ticket.serial_no)).limit(settings.MAX_EXPORT_ROWS))).all()
     is_client = role.dashboard_archetype == "client"
-
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.title = "Feedback Export"
 
     headers = [
         "Sl No", "Ticket #", "Project", "Module", "Category", "Severity",
@@ -426,20 +446,20 @@ async def export_tickets_excel(
     ]
     if not is_client:
         headers.extend(["Action Owner", "BS Translated Brief", "Remarks", "Blocked"])
-    ws.append(headers)
 
+    table: List[List[Any]] = [headers]
     for t, p, mod, cat, st, owner in rows:
-        row_vals = [
+        row_vals: List[Any] = [
             t.serial_no,
             t.ticket_number,
             p.name,
-            mod.name if mod else "-",
-            cat.name if cat else "-",
+            mod.name if mod and _visible(mod, is_client) else "",
+            cat.name if cat and _visible(cat, is_client) else "",
             t.severity.upper(),
             st.client_label if is_client else st.name,
             t.raised_by_name,
             t.created_at.strftime("%Y-%m-%d %H:%M"),
-            t.deadline_date.isoformat() if t.deadline_date else "-",
+            t.deadline_date.isoformat() if t.deadline_date else "",
             t.original_description,
         ]
         if not is_client:
@@ -449,16 +469,32 @@ async def export_tickets_excel(
                 t.remarks or "",
                 "Yes" if t.is_blocked else "No",
             ])
-        ws.append(row_vals)
+        # Excel rejects cells above 32,767 characters
+        table.append([spreadsheet_safe(v)[:32_767] if isinstance(v, str) else v for v in row_vals])
 
-    buf = io.BytesIO()
-    wb.save(buf)
-    buf.seek(0)
+    def build_workbook() -> bytes:
+        wb = openpyxl.Workbook(write_only=True)
+        sheet = wb.create_sheet("Feedback Export")
+        for line in table:
+            sheet.append(line)
+        buf = io.BytesIO()
+        wb.save(buf)
+        return buf.getvalue()
+
+    content = await asyncio.to_thread(build_workbook)
     return Response(
-        content=buf.getvalue(),
+        content=content,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": "attachment; filename=opsdesk_feedback_export.xlsx"},
     )
+
+
+def _assert_can_assign(user: User, perms: set[str], owner: User) -> None:
+    if has_any(user, perms, "ticket:assign", "ticket:triage") or owner.id == user.id:
+        return
+    if "ticket:assign_juniors" in perms and owner.reports_to_id == user.id:
+        return
+    raise HTTPException(status_code=403, detail="You may only assign tickets to yourself or your direct reports")
 
 
 @router.post("/tickets", status_code=status.HTTP_201_CREATED)
@@ -472,6 +508,16 @@ async def create_ticket(
         raise HTTPException(status_code=404, detail="Project not found")
     role, perms = await check_project_permission(db, user, proj)
     is_client = role.dashboard_archetype == "client"
+    if is_client:
+        assert_any_permission(user, perms, "ticket:create_client")
+    else:
+        assert_any_permission(user, perms, "ticket:create_internal", "ticket:create_client")
+        if payload.bs_translated_brief:
+            assert_any_permission(user, perms, "ticket:translate")
+        if payload.action_owner_id:
+            _assert_can_assign(user, perms, await validate_assignee(db, payload.action_owner_id))
+        if payload.assigned_team_id:
+            await validate_team(db, payload.assigned_team_id)
 
     # Enforce exclusive module & category belong to this project
     mod_obj: Optional[ProjectModule] = None
@@ -483,6 +529,8 @@ async def create_ticket(
         ).scalar_one_or_none()
         if not mod_obj:
             raise HTTPException(status_code=400, detail="Module does not belong to selected project")
+        if mod_obj.status != "active":
+            raise HTTPException(status_code=400, detail="Module is archived")
         if is_client and mod_obj.visibility == "internal_only":
             raise HTTPException(status_code=403, detail="Module is internal-only")
 
@@ -494,16 +542,12 @@ async def create_ticket(
         ).scalar_one_or_none()
         if not cat_obj:
             raise HTTPException(status_code=400, detail="Category does not belong to selected project")
+        if cat_obj.status != "active":
+            raise HTTPException(status_code=400, detail="Category is archived")
         if is_client and cat_obj.visibility == "internal_only":
             raise HTTPException(status_code=403, detail="Category is internal-only")
 
-    open_status = (
-        await db.execute(
-            select(WorkflowStatus)
-            .where(or_(WorkflowStatus.project_id == proj.id, WorkflowStatus.project_id.is_(None)), WorkflowStatus.status == "active")
-            .order_by(WorkflowStatus.sort_order.asc())
-        )
-    ).scalars().first()
+    open_status = await find_initial_status(db, proj.id)
     if not open_status:
         raise HTTPException(status_code=500, detail="No active workflow statuses configured")
 
@@ -511,21 +555,22 @@ async def create_ticket(
     action_owner_id = None if is_client else payload.action_owner_id
     assigned_team_id = None if is_client else payload.assigned_team_id
     if not action_owner_id and mod_obj and mod_obj.default_assignee_id:
-        action_owner_id = mod_obj.default_assignee_id
+        # The default may have left since it was configured; the ticket then stays unassigned
+        action_owner_id = (
+            await db.execute(select(User.id).where(User.id == mod_obj.default_assignee_id, User.is_active.is_(True)))
+        ).scalar_one_or_none()
     if not assigned_team_id and mod_obj and mod_obj.default_team_id:
         assigned_team_id = mod_obj.default_team_id
 
-    rand_num = secrets.randbelow(90000) + 10000
-    ticket_num = f"{proj.code}-{rand_num}"
     ticket = Ticket(
-        ticket_number=ticket_num,
-        ticket_token=f"tk-{secrets.token_hex(6)}",
+        ticket_number=await generate_ticket_number(db, proj.code),
+        ticket_token=generate_ticket_token(),
         project_id=proj.id,
         module_id=payload.module_id,
         category_id=payload.category_id,
         status_id=open_status.id,
         severity=payload.severity,
-        source=payload.source or ("client_portal" if is_client else f"{role.ticket_form_mode}_portal"),
+        source="client_portal" if is_client else (payload.source or f"{role.ticket_form_mode}_portal")[:32],
         raised_by_perspective=role.ticket_form_mode,
         subject=payload.subject.strip(),
         original_description=payload.original_description.strip(),
@@ -536,7 +581,7 @@ async def create_ticket(
         raised_by_name=user.name,
         assigned_team_id=assigned_team_id,
         action_owner_id=action_owner_id,
-        custom_fields=payload.custom_fields,
+        custom_fields={k: v for k, v in payload.custom_fields.items() if k != "reporter_email"},
     )
     db.add(ticket)
     await db.flush()
@@ -651,109 +696,125 @@ async def get_ticket_detail(
     return {"ticket": data}
 
 
-@router.patch("/tickets/{ticket_id}")
-async def update_ticket(
-    ticket_id: uuid.UUID,
-    payload: TicketUpdate,
-    user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    ticket = (await db.execute(select(Ticket).where(Ticket.id == ticket_id, Ticket.is_deleted.is_(False)))).scalar_one_or_none()
-    if not ticket:
-        raise HTTPException(status_code=404, detail="Ticket not found")
-    proj = (await db.execute(select(Project).where(Project.id == ticket.project_id))).scalar_one()
-    role, perms = await check_project_permission(db, user, proj)
-    if role.dashboard_archetype == "client":
-        raise HTTPException(status_code=403, detail="Clients cannot directly mutate ticket triage fields")
+# Permissions that unlock each editable field; holding any one of them is enough
+_DEV_OR_TRIAGE = ("ticket:triage", "ticket:update_dev_status")
+FIELD_PERMISSIONS: Dict[str, tuple[str, ...]] = {
+    "module_id": ("ticket:triage",),
+    "category_id": ("ticket:triage",),
+    "severity": ("ticket:triage",),
+    "subject": ("ticket:triage",),
+    "assigned_team_id": ("ticket:triage", "ticket:assign"),
+    "bs_translated_brief": ("ticket:translate",),
+    "client_status_note": ("ticket:publish_client_update",),
+    "is_client_visible": ("ticket:triage", "ticket:publish_client_update"),
+    "status_id": _DEV_OR_TRIAGE,
+    "remarks": _DEV_OR_TRIAGE,
+    "deadline_date": _DEV_OR_TRIAGE,
+    "is_blocked": _DEV_OR_TRIAGE,
+    "blocker_reason": _DEV_OR_TRIAGE,
+}
+# Fields a caller may empty by sending an explicit null
+CLEARABLE_FIELDS = {"module_id", "category_id", "deadline_date", "assigned_team_id", "action_owner_id"}
+
+
+async def _apply_ticket_changes(
+    db: AsyncSession,
+    user: User,
+    perms: set[str],
+    ticket: Ticket,
+    proj: Project,
+    values: Dict[str, Any],
+) -> List[str]:
+    """
+    Validates and applies field changes, audits them and queues notifications. Only values that
+    differ from the ticket are checked, because the UI submits the whole form on every save.
+    """
+    if isinstance(values.get("subject"), str):
+        values["subject"] = values["subject"].strip()
+    changed: Dict[str, Any] = {}
+    for key, value in values.items():
+        current = getattr(ticket, key)
+        if value == current or (value is None and key not in CLEARABLE_FIELDS) or (value == "" and current is None):
+            continue
+        changed[key] = value
+    if not changed:
+        return []
+
+    for key in changed:
+        if key != "action_owner_id":
+            assert_any_permission(user, perms, *FIELD_PERMISSIONS[key])
 
     changes: List[str] = []
     old_status = (await db.execute(select(WorkflowStatus).where(WorkflowStatus.id == ticket.status_id))).scalar_one()
-    old_owner_id = ticket.action_owner_id
+    new_status: Optional[WorkflowStatus] = None
 
-    if payload.module_id is not None and payload.module_id != ticket.module_id:
-        mod = (
-            await db.execute(select(ProjectModule).where(ProjectModule.id == payload.module_id, ProjectModule.project_id == proj.id))
-        ).scalar_one_or_none()
-        if not mod:
-            raise HTTPException(status_code=400, detail="Module does not belong to ticket project")
-        ticket.module_id = mod.id
-        changes.append(f"module -> {mod.name}")
+    for key, model, label in (("module_id", ProjectModule, "module"), ("category_id", ProjectCategory, "category")):
+        if changed.get(key):
+            found = (
+                await db.execute(select(model).where(model.id == changed[key], model.project_id == proj.id))
+            ).scalar_one_or_none()
+            if not found:
+                raise HTTPException(status_code=400, detail=f"{label.title()} does not belong to ticket project")
+            changes.append(f"{label} -> {found.name}")
 
-    if payload.category_id is not None and payload.category_id != ticket.category_id:
-        cat = (
-            await db.execute(select(ProjectCategory).where(ProjectCategory.id == payload.category_id, ProjectCategory.project_id == proj.id))
-        ).scalar_one_or_none()
-        if not cat:
-            raise HTTPException(status_code=400, detail="Category does not belong to ticket project")
-        ticket.category_id = cat.id
-        changes.append(f"category -> {cat.name}")
-
-    if payload.severity is not None and payload.severity != ticket.severity:
-        changes.append(f"severity: {ticket.severity} -> {payload.severity}")
-        ticket.severity = payload.severity
-
-    if payload.subject is not None:
-        ticket.subject = payload.subject.strip()
-    if payload.bs_translated_brief is not None:
-        ticket.bs_translated_brief = payload.bs_translated_brief
-        changes.append("updated BS translated brief")
-    if payload.remarks is not None:
-        ticket.remarks = payload.remarks
-        changes.append("updated remarks")
-    if payload.client_status_note is not None:
-        ticket.client_status_note = payload.client_status_note
-        changes.append("updated client status note")
-    if payload.is_client_visible is not None:
-        ticket.is_client_visible = payload.is_client_visible
-    if payload.is_blocked is not None:
-        ticket.is_blocked = payload.is_blocked
-        changes.append(f"blocked -> {payload.is_blocked}")
-    if payload.blocker_reason is not None:
-        ticket.blocker_reason = payload.blocker_reason
-    if payload.deadline_date is not None:
-        ticket.deadline_date = payload.deadline_date
-        changes.append(f"deadline -> {payload.deadline_date.isoformat()}")
-    if payload.assigned_team_id is not None:
-        ticket.assigned_team_id = payload.assigned_team_id
-    if payload.action_owner_id is not None and payload.action_owner_id != ticket.action_owner_id:
-        ticket.action_owner_id = payload.action_owner_id
+    if "action_owner_id" in changed:
+        if changed["action_owner_id"]:
+            _assert_can_assign(user, perms, await validate_assignee(db, changed["action_owner_id"]))
+        else:
+            assert_any_permission(user, perms, "ticket:assign", "ticket:triage")
         changes.append("reassigned action owner")
+    if changed.get("assigned_team_id"):
+        await validate_team(db, changed["assigned_team_id"])
 
-    status_changed = False
-    new_status = old_status
-    if payload.status_id is not None and payload.status_id != ticket.status_id:
-        ws = (await db.execute(select(WorkflowStatus).where(WorkflowStatus.id == payload.status_id))).scalar_one_or_none()
-        if not ws:
+    if changed.get("status_id"):
+        new_status = (
+            await db.execute(
+                select(WorkflowStatus).where(
+                    WorkflowStatus.id == changed["status_id"],
+                    WorkflowStatus.status == "active",
+                    or_(WorkflowStatus.project_id == proj.id, WorkflowStatus.project_id.is_(None)),
+                )
+            )
+        ).scalar_one_or_none()
+        if not new_status:
             raise HTTPException(status_code=404, detail="Target status not found")
-        if ws.requires_remarks and not (payload.remarks or ticket.remarks):
-            raise HTTPException(status_code=422, detail=f"Status '{ws.name}' requires remarks before saving")
-        if ws.requires_deadline and not (payload.deadline_date or ticket.deadline_date):
-            raise HTTPException(status_code=422, detail=f"Status '{ws.name}' requires a deadline date before saving")
-
-        # Accumulate aging if leaving an aging status
+        if new_status.requires_remarks and not changed.get("remarks", ticket.remarks):
+            raise HTTPException(status_code=422, detail=f"Status '{new_status.name}' requires remarks before saving")
+        if new_status.requires_deadline and not changed.get("deadline_date", ticket.deadline_date):
+            raise HTTPException(
+                status_code=422, detail=f"Status '{new_status.name}' requires a deadline date before saving"
+            )
         now = datetime.datetime.now(datetime.timezone.utc)
         if old_status.is_aging and not old_status.is_closed:
             ticket.aging_minutes += max(0, int((now - ticket.status_changed_at).total_seconds() // 60))
-        ticket.status_id = ws.id
         ticket.status_changed_at = now
-        status_changed = True
-        new_status = ws
-        changes.append(f"status: {old_status.name} -> {ws.name}")
+        changes.append(f"status: {old_status.name} -> {new_status.name}")
 
-    if changes:
-        await record_audit(
-            db,
-            actor=user,
-            action="ticket.updated",
-            entity_type="ticket",
-            entity_id=str(ticket.id),
-            project_id=proj.id,
-            ticket_id=ticket.id,
-            ticket_serial_no=ticket.serial_no,
-            what_changed=f"Updated #{ticket.ticket_number}: {', '.join(changes)}",
-        )
+    for key in ("severity", "is_blocked", "is_client_visible", "deadline_date"):
+        if key in changed:
+            changes.append(f"{key}: {getattr(ticket, key)} -> {changed[key]}")
+    for key in ("subject", "bs_translated_brief", "remarks", "client_status_note", "blocker_reason", "assigned_team_id"):
+        if key in changed:
+            changes.append(f"updated {key}")
+    for key in ("module_id", "category_id"):
+        if key in changed and changed[key] is None:
+            changes.append(f"cleared {key}")
 
-    if status_changed:
+    for key, value in changed.items():
+        setattr(ticket, key, value)
+
+    await record_audit(
+        db,
+        actor=user,
+        action="ticket.updated",
+        entity_type="ticket",
+        entity_id=str(ticket.id),
+        project_id=proj.id,
+        ticket_id=ticket.id,
+        ticket_serial_no=ticket.serial_no,
+        what_changed=f"Updated #{ticket.ticket_number}: {', '.join(changes)}",
+    )
+    if new_status:
         await email_dispatcher.notify_ticket_event(
             db,
             ticket=ticket,
@@ -761,7 +822,7 @@ async def update_ticket(
             headline=f"Status Updated: {new_status.name}",
             intro=f"#{ticket.ticket_number} moved from '{old_status.name}' to '{new_status.name}' by {user.name}.",
         )
-    if ticket.action_owner_id and ticket.action_owner_id != old_owner_id:
+    if changed.get("action_owner_id"):
         await email_dispatcher.notify_ticket_event(
             db,
             ticket=ticket,
@@ -769,7 +830,25 @@ async def update_ticket(
             headline="Ticket Assigned",
             intro=f"#{ticket.ticket_number} has been assigned in {proj.name}.",
         )
+    return changes
 
+
+async def _load_ticket_for_triage(db: AsyncSession, user: User, ticket_id: uuid.UUID):
+    ticket, proj, role, perms = await load_ticket_for_user(db, user, ticket_id)
+    if role.dashboard_archetype == "client":
+        raise HTTPException(status_code=403, detail="Clients cannot directly mutate ticket triage fields")
+    return ticket, proj, perms
+
+
+@router.patch("/tickets/{ticket_id}")
+async def update_ticket(
+    ticket_id: uuid.UUID,
+    payload: TicketUpdate,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    ticket, proj, perms = await _load_ticket_for_triage(db, user, ticket_id)
+    await _apply_ticket_changes(db, user, perms, ticket, proj, payload.model_dump(exclude_unset=True))
     await db.commit()
     return {"status": "success"}
 
@@ -780,46 +859,16 @@ async def bulk_update_tickets(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    role, perms = await get_effective_role_and_permissions(db, user)
-    if role.dashboard_archetype == "client":
-        raise HTTPException(status_code=403, detail="Not permitted")
-
-    tickets = (
-        await db.execute(select(Ticket).where(Ticket.id.in_(payload.ticket_ids), Ticket.is_deleted.is_(False)))
-    ).scalars().all()
-    if not tickets:
-        raise HTTPException(status_code=404, detail="No matching tickets found")
-
-    target_status: Optional[WorkflowStatus] = None
-    if payload.status_id:
-        target_status = (await db.execute(select(WorkflowStatus).where(WorkflowStatus.id == payload.status_id))).scalar_one_or_none()
-        if not target_status:
-            raise HTTPException(status_code=404, detail="Target status not found")
-
-    now = datetime.datetime.now(datetime.timezone.utc)
-    for t in tickets:
-        if payload.action_owner_id:
-            t.action_owner_id = payload.action_owner_id
-        if payload.assigned_team_id:
-            t.assigned_team_id = payload.assigned_team_id
-        if payload.deadline_date:
-            t.deadline_date = payload.deadline_date
-        if payload.remarks:
-            t.remarks = payload.remarks
-        if target_status:
-            t.status_id = target_status.id
-            t.status_changed_at = now
-
-    await record_audit(
-        db,
-        actor=user,
-        action="ticket.bulk_updated",
-        entity_type="ticket",
-        entity_id=",".join(str(t.id) for t in tickets),
-        what_changed=f"Bulk updated {len(tickets)} tickets",
-    )
+    """All-or-nothing: each ticket passes the same checks as a single update before anything is saved."""
+    values = payload.model_dump(exclude_none=True, exclude={"ticket_ids"})
+    updated = 0
+    # Sorted ids give concurrent bulk edits a consistent row-lock order
+    for ticket_id in sorted(set(payload.ticket_ids)):
+        ticket, proj, perms = await _load_ticket_for_triage(db, user, ticket_id)
+        if await _apply_ticket_changes(db, user, perms, ticket, proj, dict(values)):
+            updated += 1
     await db.commit()
-    return {"status": "success", "updated_count": len(tickets)}
+    return {"status": "success", "updated_count": updated}
 
 
 @router.delete("/tickets/{ticket_id}")
@@ -828,11 +877,7 @@ async def soft_delete_ticket(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    ticket = (await db.execute(select(Ticket).where(Ticket.id == ticket_id, Ticket.is_deleted.is_(False)))).scalar_one_or_none()
-    if not ticket:
-        raise HTTPException(status_code=404, detail="Ticket not found")
-    proj = (await db.execute(select(Project).where(Project.id == ticket.project_id))).scalar_one()
-    await check_project_permission(db, user, proj, "ticket:delete")
+    ticket, proj, _, _ = await load_ticket_for_user(db, user, ticket_id, "ticket:delete")
 
     ticket.is_deleted = True
     ticket.deleted_at = datetime.datetime.now(datetime.timezone.utc)
@@ -861,13 +906,12 @@ async def add_ticket_comment(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    ticket = (await db.execute(select(Ticket).where(Ticket.id == ticket_id, Ticket.is_deleted.is_(False)))).scalar_one_or_none()
-    if not ticket:
-        raise HTTPException(status_code=404, detail="Ticket not found")
-    proj = (await db.execute(select(Project).where(Project.id == ticket.project_id))).scalar_one()
-    role, _ = await check_project_permission(db, user, proj)
+    ticket, proj, role, perms = await load_ticket_for_user(db, user, ticket_id)
 
     vis = "client_public" if role.dashboard_archetype == "client" else payload.visibility
+    assert_any_permission(
+        user, perms, "ticket:comment_client" if vis == "client_public" else "ticket:comment_internal"
+    )
     comment = TicketComment(
         ticket_id=ticket.id,
         author_id=user.id,
@@ -964,7 +1008,14 @@ async def create_meeting_note(
     )
     db.add(mn)
     await db.flush()
-    for tid in payload.ticket_ids:
+    linked_ids = set(payload.ticket_ids)
+    if linked_ids:
+        valid = (
+            await db.execute(select(func.count(Ticket.id)).where(Ticket.id.in_(linked_ids), Ticket.project_id == proj.id))
+        ).scalar_one()
+        if valid != len(linked_ids):
+            raise HTTPException(status_code=400, detail="Linked tickets must belong to this project")
+    for tid in linked_ids:
         db.add(MeetingNoteTicket(meeting_note_id=mn.id, ticket_id=tid))
 
     await record_audit(

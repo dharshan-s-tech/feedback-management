@@ -156,7 +156,7 @@ export const BusinessSupportHubPage: React.FC = () => {
                 <FolderGit2 size={13} />
                 <span>Teams: {p.teams.join(', ') || 'None assigned'}</span>
               </div>
-              <button type="button" className="btn-secondary" style={{ padding: '4px 10px', fontSize: '11.5px' }} onClick={() => navigate('/feedback')}>
+              <button type="button" className="btn-secondary" style={{ padding: '4px 10px', fontSize: '11.5px' }} onClick={() => navigate(`/feedback?project_id=${p.id}`)}>
                 Open Queue →
               </button>
             </div>

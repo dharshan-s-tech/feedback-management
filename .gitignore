@@ -46,3 +46,6 @@ test.png
 .idea/
 .DS_Store
 Thumbs.db
+
+# Database and evidence backups
+backups/

@@ -1,8 +1,12 @@
 import asyncio
+import codecs
+import logging
 from dataclasses import dataclass
 from enum import Enum
 from typing import Optional, Tuple
 from app.core.config import settings
+
+logger = logging.getLogger("opsdesk.scanner")
 
 class ScanVerdict(str, Enum):
     CLEAN = "clean"
@@ -35,33 +39,40 @@ def sniff_mime_type(data: bytes, declared_name: str = "") -> Tuple[bool, str, Op
     if data.startswith(b"#!"):
         return False, "text/x-shellscript", "Executable shell script rejected"
 
-    # Allow list validation
+    detected = _detect_mime(data)
+    if detected is None:
+        ext = declared_name.rsplit(".", 1)[-1].lower() if "." in declared_name else "none"
+        return False, "application/octet-stream", f"Unrecognized or disallowed file signature (extension: .{ext})"
+    if detected not in settings.ALLOWED_UPLOAD_MIME_TYPES:
+        return False, detected, f"File type {detected} is not allowed"
+    return True, detected, None
+
+
+def _detect_mime(data: bytes) -> Optional[str]:
+    """The content decides the type; the file name and declared type are never trusted."""
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        return True, "image/png", None
-    elif data.startswith(b"\xff\xd8\xff"):
-        return True, "image/jpeg", None
-    elif len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        return True, "image/webp", None
-    elif data.startswith(b"%PDF-"):
-        return True, "application/pdf", None
-    elif len(data) >= 12 and data[4:8] == b"ftyp":
-        return True, "video/mp4", None
-    elif data.startswith(b"\x1aE\xdf\xa3"):
-        return True, "video/webm", None
-    else:
-        # Check if ASCII / UTF-8 plain text (logs, errors, code snippets)
-        try:
-            data[:2048].decode("utf-8")
-            return True, "text/plain", None
-        except UnicodeDecodeError:
-            pass
-
-    # Generic binary fallback for recognized safe media extensions
-    ext = declared_name.split(".")[-1].lower() if "." in declared_name else ""
-    if ext in ["png", "jpg", "jpeg", "webp", "pdf", "mp4", "webm", "log", "txt", "har", "json"]:
-        return True, f"application/{ext}", None
-
-    return False, "application/octet-stream", f"Unrecognized or disallowed file signature (extension: .{ext})"
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data.startswith(b"%PDF-"):
+        return "application/pdf"
+    if len(data) >= 12 and data[4:8] == b"ftyp":
+        return "video/mp4"
+    if data.startswith(b"\x1aE\xdf\xa3"):
+        return "video/webm"
+    # Plain text (logs, HAR, JSON, snippets): the whole file must be UTF-8 without NUL bytes
+    if b"\x00" in data:
+        return None
+    try:
+        decoder = codecs.getincrementaldecoder("utf-8")()
+        for start in range(0, len(data), 1 << 20):
+            decoder.decode(data[start:start + (1 << 20)])
+        decoder.decode(b"", final=True)
+        return "text/plain"
+    except UnicodeDecodeError:
+        return None
 
 class ClamAVScanner:
     """
@@ -77,7 +88,7 @@ class ClamAVScanner:
         Sniffs magic bytes then streams binary payload to clamd over TCP socket.
         """
         # 1. Magic-byte MIME sniffing
-        is_allowed, detected_mime, reject_reason = sniff_mime_type(data, declared_name)
+        is_allowed, detected_mime, reject_reason = await asyncio.to_thread(sniff_mime_type, data, declared_name)
         if not is_allowed:
             return ScanResult(
                 verdict=ScanVerdict.REJECTED_MIME,
@@ -94,44 +105,46 @@ class ClamAVScanner:
                 detected_mime=detected_mime
             )
 
-        # 3. Stream to ClamAV Daemon
+        # 3. Stream to ClamAV daemon
         try:
-            reader, writer = await asyncio.wait_for(
-                asyncio.open_connection(self.host, self.port),
-                timeout=2.0
-            )
-            
-            # Send INSTREAM command
-            writer.write(b"zINSTREAM\0")
-            await writer.drain()
-
-            # Send chunk size + chunk
-            chunk_len = len(data).to_bytes(4, byteorder="big")
-            writer.write(chunk_len + data)
-            # Send 0-length chunk to terminate stream
-            writer.write((0).to_bytes(4, byteorder="big"))
-            await writer.drain()
-
-            response = await reader.read(1024)
-            writer.close()
-            await writer.wait_closed()
-
-            resp_str = response.decode("utf-8", errors="ignore").strip()
-            if "OK" in resp_str:
-                return ScanResult(verdict=ScanVerdict.CLEAN, detected_mime=detected_mime)
-            elif "FOUND" in resp_str:
-                virus = resp_str.split("FOUND")[0].strip()
-                return ScanResult(verdict=ScanVerdict.INFECTED, virus_name=virus, detected_mime=detected_mime)
-            else:
-                return ScanResult(verdict=ScanVerdict.UNAVAILABLE, reason=f"Unexpected response: {resp_str}", detected_mime=detected_mime)
-
+            resp_str = await asyncio.wait_for(self._instream(data), timeout=settings.CLAMAV_TIMEOUT_SECONDS)
         except Exception as exc:
-            # Scanner unreachable: Fail-Closed enforcement
             if settings.CLAMAV_POLICY == "required":
+                logger.error("ClamAV unreachable, quarantining upload: %r", exc)
                 return ScanResult(
                     verdict=ScanVerdict.UNAVAILABLE,
-                    reason=f"ClamAV daemon unreachable ({exc}). File quarantined under PolicyRequired.",
-                    detected_mime=detected_mime
+                    reason="Antivirus scanner unreachable. File quarantined until it can be scanned.",
+                    detected_mime=detected_mime,
                 )
-            else:
-                return ScanResult(verdict=ScanVerdict.CLEAN, reason="PolicyOff fallback", detected_mime=detected_mime)
+            logger.warning("ClamAV unreachable, accepting upload unscanned (CLAMAV_POLICY=optional): %r", exc)
+            return ScanResult(verdict=ScanVerdict.CLEAN, reason="Scanner optional", detected_mime=detected_mime)
+
+        # Replies are "stream: OK", "stream: <signature> FOUND" or "<message> ERROR". Compare the
+        # ending, because a signature name may itself contain "OK".
+        if resp_str.endswith("FOUND"):
+            virus = resp_str.removesuffix("FOUND").removeprefix("stream:").strip()
+            return ScanResult(verdict=ScanVerdict.INFECTED, virus_name=virus, detected_mime=detected_mime)
+        if resp_str == "stream: OK":
+            return ScanResult(verdict=ScanVerdict.CLEAN, detected_mime=detected_mime)
+        logger.error("Unexpected ClamAV response: %s", resp_str)
+        return ScanResult(
+            verdict=ScanVerdict.UNAVAILABLE,
+            reason=f"Unexpected scanner response: {resp_str}",
+            detected_mime=detected_mime,
+        )
+
+    async def _instream(self, data: bytes) -> str:
+        reader, writer = await asyncio.wait_for(asyncio.open_connection(self.host, self.port), timeout=3.0)
+        try:
+            writer.write(b"zINSTREAM\0")
+            view = memoryview(data)
+            for start in range(0, len(view), 1 << 16):
+                chunk = view[start:start + (1 << 16)]
+                writer.write(len(chunk).to_bytes(4, byteorder="big") + bytes(chunk))
+                await writer.drain()
+            writer.write((0).to_bytes(4, byteorder="big"))
+            await writer.drain()
+            response = await reader.read(4096)
+            return response.decode("utf-8", errors="ignore").strip("\0\r\n ")
+        finally:
+            writer.close()

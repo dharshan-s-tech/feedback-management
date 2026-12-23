@@ -31,7 +31,7 @@ flowchart LR
 | **Backend API** | FastAPI + Pydantic v2 | FastAPI `>=0.115.0`, Python `3.12` | High-throughput async REST endpoints with OpenAPI schemas |
 | **ORM & Migrations** | SQLAlchemy Async + Alembic | SQLAlchemy `>=2.0.36`, `asyncpg` | Strongly-typed async relational queries and schema versioning |
 | **Database** | PostgreSQL | `postgres:16-alpine` | ACID transactions, JSONB custom fields/preferences, relational RBAC |
-| **Cache & Worker** | Redis + ARQ | `redis:7-alpine`, `arq >=0.26.1` | JWT JTI revocation, webhook deduplication, scheduled auto-close worker |
+| **Cache & Worker** | Redis + ARQ | `redis:7-alpine`, `arq >=0.26.1` | JWT JTI revocation, rate limits, outbound email dedup, worker for email delivery, auto-close and evidence rescans |
 | **Security & Export** | Argon2-cffi, PyJWT, OpenPyXL | `HS256` HTTP-only cookies | Password hashing, short-lived access + refresh rotation, `.xlsx` exports |
 
 ---

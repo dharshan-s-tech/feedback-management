@@ -85,7 +85,8 @@ Every workflow status (`workflow_statuses`) enforces deterministic operational r
 
 1. **Per-Project Email Routes**: Admins/Business Support bind `To` and `CC` email lists per project module (`PUT /projects/{id}/email-routes`), choosing triggers for **New Feedback** and/or **Status Changes**.
 2. **Inbound Email Webhook (`POST /webhooks/email/inbound`)**:
-   - Subaddressed aliases (`support+<project_or_token>@domain`) automatically match existing ticket threads (`References` / `In-Reply-To` / ticket token) or create new tickets in the resolved project.
+   - Subaddressed aliases (`support+<project_or_token>@domain`) automatically match existing ticket threads (by ticket token, or by a ticket number in the subject when the sender is already involved) or create new tickets in the resolved project.
    - Replies are scrubbed of quoted chains before attaching comments.
-   - Redis 60-second deduplication prevents duplicate webhook ingestion.
+   - A database lock on the `Message-ID` prevents duplicate ingestion, even when a gateway redelivers in parallel.
+   - Unmatched mail goes to `INBOUND_DEFAULT_PROJECT_CODE`, or is refused when that is unset.
 3. **Delivery Ledger**: Outbound and inbound deliveries are recorded in `email_delivery_logs` with retry actions in **Settings -> Audit & Email Logs**.

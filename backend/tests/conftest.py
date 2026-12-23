@@ -1,13 +1,30 @@
 import os
+import tempfile
 import asyncpg
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-# Point tests at an isolated opsdesk_test DB so the primary opsdesk DB stays 100% clean
-TEST_DB_URL = "postgresql+asyncpg://opsdesk:opsdesk_dev_pass@127.0.0.1:5439/opsdesk_test"
+from sqlalchemy.engine import make_url
+
+# Point tests at an isolated opsdesk_test DB so the primary opsdesk DB stays 100% clean.
+# Override the server with TEST_DATABASE_URL; the database name must end in "_test".
+TEST_DB_URL = os.environ.get(
+    "TEST_DATABASE_URL", "postgresql+asyncpg://opsdesk:opsdesk_dev_pass@127.0.0.1:5439/opsdesk_test"
+)
+_test_url = make_url(TEST_DB_URL)
+if not (_test_url.database or "").endswith("_test"):
+    raise RuntimeError("TEST_DATABASE_URL must point at a database whose name ends in '_test'; its schema is dropped")
+
 os.environ["DATABASE_URL"] = TEST_DB_URL
+os.environ["ENVIRONMENT"] = "test"
+os.environ["EMAIL_PROVIDER"] = "mock"
+os.environ["CLAMAV_POLICY"] = "optional"
+os.environ["CLAMAV_HOST"] = "127.0.0.1"
+os.environ["CLAMAV_PORT"] = "1"  # nothing listens here
+os.environ["VAULT_STORAGE_DIR"] = tempfile.mkdtemp(prefix="opsdesk-vault-")
+os.environ.setdefault("RATE_LIMIT_ENABLED", "false")
 
 from app.core.security import hash_password
 from app.db.base import Base
@@ -41,10 +58,16 @@ app.dependency_overrides[get_db] = _override_get_db
 @pytest_asyncio.fixture(scope="session", autouse=True)
 async def prepare_isolated_test_db():
     # Ensure opsdesk_test database exists
-    admin_conn = await asyncpg.connect("postgresql://opsdesk:opsdesk_dev_pass@127.0.0.1:5439/opsdesk")
-    exists = await admin_conn.fetchval("SELECT 1 FROM pg_database WHERE datname = 'opsdesk_test'")
+    admin_conn = await asyncpg.connect(
+        host=_test_url.host,
+        port=_test_url.port,
+        user=_test_url.username,
+        password=_test_url.password,
+        database="postgres",
+    )
+    exists = await admin_conn.fetchval("SELECT 1 FROM pg_database WHERE datname = $1", _test_url.database)
     if not exists:
-        await admin_conn.execute("CREATE DATABASE opsdesk_test")
+        await admin_conn.execute(f'CREATE DATABASE "{_test_url.database}"')
     await admin_conn.close()
 
     # Reset schema in opsdesk_test cleanly

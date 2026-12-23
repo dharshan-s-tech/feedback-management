@@ -1,3 +1,28 @@
+# Local / evaluation stack. Every value can be overridden in .env (see .env.example).
+# For a public server use compose.prod.yaml.
+x-backend: &backend
+  build:
+    context: ./backend
+  env_file:
+    - path: .env
+      required: false
+  environment: &backend-env
+    ENVIRONMENT: ${ENVIRONMENT:-development}
+    POSTGRES_HOST: postgres
+    POSTGRES_PORT: 5432
+    POSTGRES_USER: ${POSTGRES_USER:-opsdesk}
+    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-opsdesk_dev_pass}
+    POSTGRES_DB: ${POSTGRES_DB:-opsdesk}
+    REDIS_HOST: redis
+    REDIS_PORT: 6379
+    VAULT_STORAGE_DIR: /app/vault_storage
+    CLAMAV_HOST: ${CLAMAV_HOST:-clamav}
+    TRUSTED_PROXY_COUNT: ${TRUSTED_PROXY_COUNT:-1}
+  volumes:
+    - vault_data:/app/vault_storage
+  security_opt:
+    - no-new-privileges:true
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -6,11 +31,11 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-opsdesk_dev_pass}
       POSTGRES_DB: ${POSTGRES_DB:-opsdesk}
     ports:
-      - "5439:5432"
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5439}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-opsdesk} -d ${POSTGRES_DB:-opsdesk}"]
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -18,7 +43,7 @@ services:
   redis:
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      - "127.0.0.1:${REDIS_HOST_PORT:-6379}:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -27,84 +52,58 @@ services:
       timeout: 3s
       retries: 10
 
+  # Optional locally: docker compose --profile security up -d
   clamav:
-    image: clamav/clamav:latest
+    image: clamav/clamav:stable
     profiles: ["security"]
-    ports:
-      - "3310:3310"
-
-  backend:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
-    ports:
-      - "8000:8000"
-    environment:
-      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-opsdesk}:${POSTGRES_PASSWORD:-opsdesk_dev_pass}@postgres:5432/${POSTGRES_DB:-opsdesk}
-      - REDIS_URL=redis://redis:6379/0
-      - VAULT_STORAGE_DIR=/app/vault_storage
-      - CLAMAV_HOST=${CLAMAV_HOST:-clamav}
-      - CLAMAV_PORT=${CLAMAV_PORT:-3310}
-      - CLAMAV_POLICY=${CLAMAV_POLICY:-optional}
-      - SECRET_KEY=${SECRET_KEY:-opsdesk-dev-secret-key-change-in-production-2026}
-      - EMAIL_PROVIDER=${EMAIL_PROVIDER:-mock}
-      - EMAIL_NOTIFICATIONS_ENABLED=${EMAIL_NOTIFICATIONS_ENABLED:-true}
-      - SMTP_HOST=${SMTP_HOST:-smtp.gmail.com}
-      - SMTP_PORT=${SMTP_PORT:-587}
-      - SMTP_USERNAME=${SMTP_USERNAME:-}
-      - SMTP_PASSWORD=${SMTP_PASSWORD:-}
-      - SMTP_USE_TLS=${SMTP_USE_TLS:-true}
-      - EMAIL_FROM_NAME=${EMAIL_FROM_NAME:-Opsdesk Support}
-      - EMAIL_FROM_ADDRESS=${EMAIL_FROM_ADDRESS:-notifications@opsdesk.internal}
-      - FRONTEND_BASE_URL=${FRONTEND_BASE_URL:-http://localhost:5173}
     volumes:
-      - vault_data:/app/vault_storage
+      - clamav_data:/var/lib/clamav
+
+  migrate:
+    <<: *backend
+    # Root only here: volumes created by older, root-running versions are handed to the app user
+    user: "0:0"
+    command: ["sh", "-c", "chown -R opsdesk:opsdesk /app/vault_storage && exec alembic upgrade head"]
+    healthcheck:
+      disable: true
     depends_on:
       postgres:
         condition: service_healthy
+
+  backend:
+    <<: *backend
+    ports:
+      - "127.0.0.1:${BACKEND_HOST_PORT:-8000}:8000"
+    depends_on: &backend-deps
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
 
   worker:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
-    command: ["python", "-m", "arq", "app.worker.WorkerSettings"]
-    environment:
-      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-opsdesk}:${POSTGRES_PASSWORD:-opsdesk_dev_pass}@postgres:5432/${POSTGRES_DB:-opsdesk}
-      - REDIS_URL=redis://redis:6379/0
-      - VAULT_STORAGE_DIR=/app/vault_storage
-      - CLAMAV_HOST=${CLAMAV_HOST:-clamav}
-      - CLAMAV_PORT=${CLAMAV_PORT:-3310}
-      - CLAMAV_POLICY=${CLAMAV_POLICY:-optional}
-      - EMAIL_PROVIDER=${EMAIL_PROVIDER:-mock}
-      - SMTP_HOST=${SMTP_HOST:-smtp.gmail.com}
-      - SMTP_PORT=${SMTP_PORT:-587}
-      - SMTP_USERNAME=${SMTP_USERNAME:-}
-      - SMTP_PASSWORD=${SMTP_PASSWORD:-}
-      - SMTP_USE_TLS=${SMTP_USE_TLS:-true}
-      - EMAIL_FROM_NAME=${EMAIL_FROM_NAME:-Opsdesk Support}
-      - EMAIL_FROM_ADDRESS=${EMAIL_FROM_ADDRESS:-notifications@opsdesk.internal}
-    volumes:
-      - vault_data:/app/vault_storage
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
+    <<: *backend
+    command: ["arq", "app.worker.WorkerSettings"]
+    healthcheck:
+      test: ["CMD", "arq", "--check", "app.worker.WorkerSettings"]
+      interval: 60s
+      timeout: 15s
+      start_period: 45s
+      retries: 3
+    depends_on: *backend-deps
 
   frontend:
     build:
       context: ./frontend
-      dockerfile: Dockerfile
     ports:
-      - "5173:5173"
+      - "${FRONTEND_HOST_PORT:-5173}:8080"
     environment:
-      - VITE_BACKEND_URL=http://backend:8000
+      OPSDESK_MAX_BODY: ${OPSDESK_MAX_BODY:-55m}
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
 
 volumes:
   postgres_data:
   redis_data:
   vault_data:
+  clamav_data:

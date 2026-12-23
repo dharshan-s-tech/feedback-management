@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Clock, Shield, Mail, ShieldCheck, Plus, RotateCcw, RefreshCw, Download } from 'lucide-react';
-import { apiFetch, WorkflowStatusItem } from '../lib/api';
+import { API_BASE, apiFetch, WorkflowStatusItem } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { useStaggerEntrance } from '../lib/motion';
 
@@ -40,8 +40,10 @@ export const SettingsAndLogsPage: React.FC = () => {
     enabled: tab === 'mailboxes',
   });
 
+  const [auditDraft, setAuditDraft] = useState({ search: '', ids: '' });
+  const [auditFilter, setAuditFilter] = useState(auditDraft);
   const { data: auditRes, refetch: refetchAudit } = useQuery({
-    queryKey: ['audit-logs', 'settings'],
+    queryKey: ['audit-logs', 'settings', auditFilter],
     queryFn: () =>
       apiFetch<{
         data: Array<{
@@ -54,7 +56,7 @@ export const SettingsAndLogsPage: React.FC = () => {
           can_recover: boolean;
           created_at: string;
         }>;
-      }>('/audit-logs'),
+      }>(`/audit-logs?${new URLSearchParams(auditFilter)}`),
     enabled: tab === 'logs' && hasPermission('audit:view'),
   });
 
@@ -274,14 +276,19 @@ export const SettingsAndLogsPage: React.FC = () => {
             <div style={{ fontWeight: 700, fontSize: '14px' }}>Recent Audit Events & Soft-Delete Recovery</div>
             <div style={{ display: 'flex', gap: '8px' }}>
               <button type="button" onClick={() => { refetchAudit(); refetchEmailLogs(); }} className="btn-secondary"><RefreshCw size={13} /> Refresh</button>
-              <a href="/api/v1/audit-logs/export.csv" className="btn-secondary" style={{ textDecoration: 'none' }}><Download size={13} /> CSV</a>
+              <a href={`${API_BASE}/audit-logs/export.csv`} className="btn-secondary" style={{ textDecoration: 'none' }}><Download size={13} /> CSV</a>
             </div>
           </div>
+          <form onSubmit={(e) => { e.preventDefault(); setAuditFilter(auditDraft); }} style={{ display: 'flex', gap: '8px' }}>
+            <input type="search" aria-label="Search audit log" value={auditDraft.search} onChange={(e) => setAuditDraft({ ...auditDraft, search: e.target.value })} placeholder="Search user, action or details" style={{ flex: 1, height: '34px', padding: '0 10px' }} />
+            <input type="text" aria-label="Trace ticket IDs" value={auditDraft.ids} onChange={(e) => setAuditDraft({ ...auditDraft, ids: e.target.value })} placeholder="Trace ticket IDs (e.g. 101, 102)" style={{ width: '240px', height: '34px', padding: '0 10px' }} />
+            <button type="submit" className="btn-primary">Search</button>
+          </form>
           <div className="ops-card" style={{ padding: 0 }}>
             <table className="ops-table">
               <thead><tr><th>Time</th><th>User</th><th>Action</th><th>Details</th><th></th></tr></thead>
               <tbody>
-                {(auditRes?.data || []).slice(0, 15).map((r) => (
+                {(auditRes?.data || []).map((r) => (
                   <tr key={r.id}>
                     <td style={{ fontSize: '12px', whiteSpace: 'nowrap' }}>{new Date(r.created_at).toLocaleString()}</td>
                     <td>{r.actor_name}</td>

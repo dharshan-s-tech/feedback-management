@@ -1,12 +1,19 @@
 from __future__ import annotations
+import datetime
 import hashlib
+import json
 import uuid
 from typing import Any, Optional
 
-from sqlalchemy import desc, select
+from sqlalchemy import desc, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import AuditLog, User
+
+GENESIS_HASH = "0" * 64
+HASH_VERSION = 2
+# Arbitrary constant naming the Postgres advisory lock that serialises audit appends
+_AUDIT_LOCK_KEY = 7_203_114_001
 
 
 def compute_audit_hash(
@@ -16,8 +23,35 @@ def compute_audit_hash(
     what_changed: str,
     prev_hash: str,
 ) -> str:
+    """Version 1 formula, kept so rows written before the upgrade still verify."""
     seed = f"{actor_name}:{action}:{entity_id}:{what_changed}:{prev_hash}"
     return hashlib.sha256(seed.encode("utf-8")).hexdigest()
+
+
+def compute_entry_hash(entry: AuditLog, prev_hash: str) -> str:
+    """Hash for a row using the formula it was written with."""
+    if entry.hash_version == 1:
+        return compute_audit_hash(entry.actor_name, entry.action, entry.entity_id, entry.what_changed, prev_hash)
+    # Foreign keys are left out: ON DELETE SET NULL legitimately clears them later.
+    payload = json.dumps(
+        [
+            entry.created_at.astimezone(datetime.timezone.utc).isoformat(),
+            entry.actor_name,
+            entry.actor_role,
+            entry.action,
+            entry.module_name,
+            entry.entity_type,
+            entry.entity_id,
+            entry.ticket_serial_no,
+            entry.what_changed,
+            entry.details_json,
+            prev_hash,
+        ],
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 async def record_audit(
@@ -37,27 +71,30 @@ async def record_audit(
     actor_role_override: Optional[str] = None,
 ) -> AuditLog:
     """Appends a SHA-256 hash-chained audit log row to PostgreSQL."""
-    prev_res = await db.execute(select(AuditLog.chain_hash).order_by(desc(AuditLog.created_at)).limit(1))
-    prev_hash = prev_res.scalar_one_or_none() or ("0" * 64)
+    # Held until commit, so two transactions can never chain onto the same predecessor
+    await db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _AUDIT_LOCK_KEY})
+    prev_hash = (
+        await db.execute(select(AuditLog.chain_hash).order_by(desc(AuditLog.seq)).limit(1))
+    ).scalar_one_or_none() or GENESIS_HASH
 
-    actor_name = actor_name_override or (actor.name if actor else "System")
-    actor_role = actor_role_override or (actor.role.name if actor and actor.role else "System")
-
-    chain_hash = compute_audit_hash(actor_name, action, entity_id, what_changed, prev_hash)
     entry = AuditLog(
         project_id=project_id,
         ticket_id=ticket_id,
         ticket_serial_no=ticket_serial_no,
         actor_id=actor.id if actor else None,
-        actor_name=actor_name,
-        actor_role=actor_role,
+        actor_name=(actor_name_override or (actor.name if actor else "System"))[:120],
+        actor_role=(actor_role_override or (actor.role.name if actor and actor.role else "System"))[:80],
         action=action,
         module_name=module_name,
         entity_type=entity_type,
-        entity_id=entity_id,
+        entity_id=entity_id[:120],
         what_changed=what_changed,
         details_json=details or {},
-        chain_hash=chain_hash,
+        hash_version=HASH_VERSION,
+        created_at=datetime.datetime.now(datetime.timezone.utc),
     )
+    entry.chain_hash = compute_entry_hash(entry, prev_hash)
     db.add(entry)
+    # Flush now so the next append in this same transaction sees this row
+    await db.flush()
     return entry

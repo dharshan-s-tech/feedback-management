@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { LogIn, ShieldCheck, Layers, Sun, Moon, UserCheck, UserPlus } from 'lucide-react';
 import { apiFetch, Archetype, UserProfile } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
+import { useAuthConfig } from '../lib/authConfig';
 import { useStaggerEntrance } from '../lib/motion';
 
 export const defaultRouteForArchetype = (archetype: Archetype): string => {
@@ -21,26 +22,26 @@ export const defaultRouteForArchetype = (archetype: Archetype): string => {
 export const LoginPage: React.FC = () => {
   const { login, refreshUser, theme, toggleTheme } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
 
-  const [needsSetup, setNeedsSetup] = useState<boolean | null>(null);
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const { data: config, isError: configFailed } = useAuthConfig();
+  const needsSetup = config ? config.needs_setup : configFailed ? false : null;
+  const minLength = config?.password_min_length ?? 10;
+  const canRegister = Boolean(config?.allow_client_signup || config?.allow_staff_signup);
+  const [setupToken, setSetupToken] = useState('');
+  const [mode, setMode] = useState<'login' | 'register' | 'forgot'>('login');
   const [name, setName] = useState('');
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
-  const [accountType, setAccountType] = useState<'client' | 'developer' | 'business_support'>('client');
+  const [chosenType, setAccountType] = useState<'client' | 'developer' | 'business_support'>('client');
+  const accountType = chosenType === 'client' && config && !config.allow_client_signup ? 'developer' : chosenType;
   const [error, setError] = useState('');
   const [infoMsg, setInfoMsg] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   const containerRef = useStaggerEntrance('.login-anim', [needsSetup, mode]);
-
-  useEffect(() => {
-    apiFetch<{ needs_setup: boolean }>('/auth/setup-status')
-      .then((res) => setNeedsSetup(res.needs_setup))
-      .catch(() => setNeedsSetup(false));
-  }, []);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -49,7 +50,7 @@ export const LoginPage: React.FC = () => {
     setSubmitting(true);
     try {
       const user = await login(identifier, password);
-      navigate(defaultRouteForArchetype(user.role.dashboard_archetype), { replace: true });
+      navigate(location.state?.from || defaultRouteForArchetype(user.role.dashboard_archetype), { replace: true });
     } catch (err: any) {
       setError(err.message || 'Sign in failed');
     } finally {
@@ -79,16 +80,32 @@ export const LoginPage: React.FC = () => {
         }),
       });
 
-      if (res.pending_approval) {
+      if (!res.user) {
         setInfoMsg(res.message || 'Registration submitted. Awaiting Admin approval.');
         setMode('login');
         setPassword('');
-      } else if (res.user) {
+      } else {
         await refreshUser();
         navigate(defaultRouteForArchetype(res.user.role.dashboard_archetype), { replace: true });
       }
     } catch (err: any) {
       setError(err.message || 'Registration failed');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleForgot = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setInfoMsg('');
+    setSubmitting(true);
+    try {
+      await apiFetch('/auth/forgot-password', { method: 'POST', body: JSON.stringify({ email }) });
+      setInfoMsg('If an account exists for that address, a reset link is on its way.');
+      setMode('login');
+    } catch (err: any) {
+      setError(err.message || 'Request failed');
     } finally {
       setSubmitting(false);
     }
@@ -101,7 +118,7 @@ export const LoginPage: React.FC = () => {
     try {
       const res = await apiFetch<{ user: UserProfile }>('/auth/setup-admin', {
         method: 'POST',
-        body: JSON.stringify({ name, username: username.trim() || undefined, email, password }),
+        body: JSON.stringify({ name, username: username.trim() || undefined, email, password, setup_token: setupToken || undefined }),
       });
       await refreshUser();
       navigate(defaultRouteForArchetype(res.user.role.dashboard_archetype), { replace: true });
@@ -149,7 +166,7 @@ export const LoginPage: React.FC = () => {
               <div style={{ fontSize: '11px', color: 'var(--text-subtle)' }}>Dynamic Multi-Space Ticketing</div>
             </div>
           </div>
-          <button onClick={toggleTheme} className="btn-secondary" type="button" style={{ padding: '6px 10px' }}>
+          <button aria-label="Toggle theme" onClick={toggleTheme} className="btn-secondary" type="button" style={{ padding: '6px 10px' }}>
             {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
           </button>
         </div>
@@ -174,7 +191,7 @@ export const LoginPage: React.FC = () => {
             <form onSubmit={handleInitialSetup} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
               <div>
                 <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '5px' }}>Full Name</label>
-                <input type="text" required value={name} onChange={(e) => setName(e.target.value)} placeholder="Your name" style={{ width: '100%', height: '38px', padding: '0 12px', fontSize: '13px' }} />
+                <input type="text" autoComplete="name" aria-label="Full Name" required value={name} onChange={(e) => setName(e.target.value)} placeholder="Your name" style={{ width: '100%', height: '38px', padding: '0 12px', fontSize: '13px' }} />
               </div>
               <div>
                 <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '5px' }}>User ID (Optional)</label>
@@ -182,12 +199,18 @@ export const LoginPage: React.FC = () => {
               </div>
               <div>
                 <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '5px' }}>Super Admin Email</label>
-                <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="admin@company.com" style={{ width: '100%', height: '38px', padding: '0 12px', fontSize: '13px' }} />
+                <input type="email" autoComplete="email" aria-label="Email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="admin@company.com" style={{ width: '100%', height: '38px', padding: '0 12px', fontSize: '13px' }} />
               </div>
               <div>
-                <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '5px' }}>Password (min 6 characters)</label>
-                <input type="password" required minLength={6} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" style={{ width: '100%', height: '38px', padding: '0 12px', fontSize: '13px' }} />
+                <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '5px' }}>Password (min {minLength} characters)</label>
+                <input type="password" autoComplete="new-password" aria-label="Password" required minLength={minLength} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" style={{ width: '100%', height: '38px', padding: '0 12px', fontSize: '13px' }} />
               </div>
+              {config?.setup_token_required && (
+                <div>
+                  <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '5px' }}>Setup Token</label>
+                  <input type="password" required value={setupToken} onChange={(e) => setSetupToken(e.target.value)} placeholder="SETUP_TOKEN from the server configuration" style={{ width: '100%', height: '38px', padding: '0 12px', fontSize: '13px' }} />
+                </div>
+              )}
               <button type="submit" disabled={submitting} className="btn-primary" style={{ justifyContent: 'center', height: '40px', marginTop: '4px' }}>
                 <UserCheck size={15} />
                 <span>{submitting ? 'Creating workspace...' : 'Create Super Admin & Start'}</span>
@@ -197,24 +220,26 @@ export const LoginPage: React.FC = () => {
         ) : (
           <>
             {/* Sign In / Register Switcher */}
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px', padding: '4px', backgroundColor: 'var(--bg-card-subtle)', borderRadius: '8px', marginBottom: '18px' }}>
-              <button
-                type="button"
-                onClick={() => { setMode('login'); setError(''); }}
-                className={mode === 'login' ? 'btn-primary' : 'btn-secondary'}
-                style={{ justifyContent: 'center', border: 'none', boxShadow: 'none' }}
-              >
-                <LogIn size={14} /> Sign In
-              </button>
-              <button
-                type="button"
-                onClick={() => { setMode('register'); setError(''); setInfoMsg(''); }}
-                className={mode === 'register' ? 'btn-primary' : 'btn-secondary'}
-                style={{ justifyContent: 'center', border: 'none', boxShadow: 'none' }}
-              >
-                <UserPlus size={14} /> Register
-              </button>
-            </div>
+            {canRegister && (
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px', padding: '4px', backgroundColor: 'var(--bg-card-subtle)', borderRadius: '8px', marginBottom: '18px' }}>
+                <button
+                  type="button"
+                  onClick={() => { setMode('login'); setError(''); }}
+                  className={mode === 'login' ? 'btn-primary' : 'btn-secondary'}
+                  style={{ justifyContent: 'center', border: 'none', boxShadow: 'none' }}
+                >
+                  <LogIn size={14} /> Sign In
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setMode('register'); setError(''); setInfoMsg(''); }}
+                  className={mode === 'register' ? 'btn-primary' : 'btn-secondary'}
+                  style={{ justifyContent: 'center', border: 'none', boxShadow: 'none' }}
+                >
+                  <UserPlus size={14} /> Register
+                </button>
+              </div>
+            )}
 
             {error && (
               <div style={{ padding: '10px 12px', borderRadius: '6px', backgroundColor: 'var(--urgent-bg)', color: 'var(--urgent-text)', fontSize: '12.5px', marginBottom: '14px', fontWeight: 500 }}>
@@ -238,15 +263,37 @@ export const LoginPage: React.FC = () => {
                 <form onSubmit={handleLogin} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                   <div>
                     <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '5px' }}>User ID or Email</label>
-                    <input type="text" required value={identifier} onChange={(e) => setIdentifier(e.target.value)} placeholder="username or you@company.com" style={{ width: '100%', height: '38px', padding: '0 12px', fontSize: '13px' }} />
+                    <input type="text" autoComplete="username" aria-label="User ID or Email" required value={identifier} onChange={(e) => setIdentifier(e.target.value)} placeholder="username or you@company.com" style={{ width: '100%', height: '38px', padding: '0 12px', fontSize: '13px' }} />
                   </div>
                   <div>
                     <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '5px' }}>Password</label>
-                    <input type="password" required value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" style={{ width: '100%', height: '38px', padding: '0 12px', fontSize: '13px' }} />
+                    <input type="password" autoComplete="current-password" aria-label="Password" required value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" style={{ width: '100%', height: '38px', padding: '0 12px', fontSize: '13px' }} />
                   </div>
                   <button type="submit" disabled={submitting} className="btn-primary" style={{ justifyContent: 'center', height: '40px', marginTop: '4px' }}>
                     <LogIn size={15} />
                     <span>{submitting ? 'Signing in...' : 'Sign In'}</span>
+                  </button>
+                  <button type="button" onClick={() => { setMode('forgot'); setError(''); setInfoMsg(''); }} style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: '12.5px', color: 'var(--primary)' }}>
+                    Forgot password?
+                  </button>
+                </form>
+              </>
+            ) : mode === 'forgot' ? (
+              <>
+                <h1 style={{ fontSize: '20px', fontWeight: 700, marginBottom: '4px' }}>Reset your password</h1>
+                <p style={{ fontSize: '12.5px', color: 'var(--text-subtle)', marginBottom: '18px' }}>
+                  Enter your account email and we will send you a reset link.
+                </p>
+                <form onSubmit={handleForgot} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                  <div>
+                    <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '5px' }}>Email</label>
+                    <input type="email" autoComplete="email" aria-label="Email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@company.com" style={{ width: '100%', height: '38px', padding: '0 12px', fontSize: '13px' }} />
+                  </div>
+                  <button type="submit" disabled={submitting} className="btn-primary" style={{ justifyContent: 'center', height: '40px' }}>
+                    {submitting ? 'Sending...' : 'Send Reset Link'}
+                  </button>
+                  <button type="button" onClick={() => { setMode('login'); setError(''); }} className="btn-secondary" style={{ justifyContent: 'center' }}>
+                    Back to sign in
                   </button>
                 </form>
               </>
@@ -254,13 +301,13 @@ export const LoginPage: React.FC = () => {
               <>
                 <h1 style={{ fontSize: '20px', fontWeight: 700, marginBottom: '4px' }}>Create an account</h1>
                 <p style={{ fontSize: '12.5px', color: 'var(--text-subtle)', marginBottom: '16px' }}>
-                  Clients get immediate Client Portal access; internal staff accounts require Admin approval.
+                  Internal staff accounts require Admin approval.
                 </p>
 
                 <form onSubmit={handleRegister} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                   <div>
                     <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>Full Name</label>
-                    <input type="text" required value={name} onChange={(e) => setName(e.target.value)} placeholder="Your name" style={{ width: '100%', height: '36px', padding: '0 12px', fontSize: '13px' }} />
+                    <input type="text" autoComplete="name" aria-label="Full Name" required value={name} onChange={(e) => setName(e.target.value)} placeholder="Your name" style={{ width: '100%', height: '36px', padding: '0 12px', fontSize: '13px' }} />
                   </div>
                   <div>
                     <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>User ID (Optional)</label>
@@ -268,19 +315,23 @@ export const LoginPage: React.FC = () => {
                   </div>
                   <div>
                     <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>Email</label>
-                    <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@company.com" style={{ width: '100%', height: '36px', padding: '0 12px', fontSize: '13px' }} />
+                    <input type="email" autoComplete="email" aria-label="Email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@company.com" style={{ width: '100%', height: '36px', padding: '0 12px', fontSize: '13px' }} />
                   </div>
                   <div>
                     <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>Account Type</label>
                     <select value={accountType} onChange={(e) => setAccountType(e.target.value as any)} style={{ width: '100%', height: '36px', padding: '0 10px', fontSize: '13px' }}>
-                      <option value="client">Client (External Portal — Instant Access)</option>
-                      <option value="developer">Developer (Dev Workspace — Requires Admin Approval)</option>
-                      <option value="business_support">Business Support (Support Hub — Requires Admin Approval)</option>
+                      {config?.allow_client_signup && <option value="client">Client (External Portal)</option>}
+                      {config?.allow_staff_signup && (
+                        <>
+                          <option value="developer">Developer (Dev Workspace — Requires Admin Approval)</option>
+                          <option value="business_support">Business Support (Support Hub — Requires Admin Approval)</option>
+                        </>
+                      )}
                     </select>
                   </div>
                   <div>
-                    <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>Password (min 6 characters)</label>
-                    <input type="password" required minLength={6} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" style={{ width: '100%', height: '36px', padding: '0 12px', fontSize: '13px' }} />
+                    <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>Password (min {minLength} characters)</label>
+                    <input type="password" autoComplete="new-password" aria-label="Password" required minLength={minLength} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" style={{ width: '100%', height: '36px', padding: '0 12px', fontSize: '13px' }} />
                   </div>
                   <button type="submit" disabled={submitting} className="btn-primary" style={{ justifyContent: 'center', height: '40px', marginTop: '4px' }}>
                     <UserPlus size={15} />

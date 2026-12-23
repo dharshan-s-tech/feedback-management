@@ -138,6 +138,15 @@ export const ProjectManageModal: React.FC<ProjectManageModalProps> = ({ project,
     flash('Category added');
   };
 
+  const handleToggleCategory = async (c: ProjectCategoryItem) => {
+    await apiFetch(`/projects/${project.id}/categories/${c.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status: c.status === 'active' ? 'archived' : 'active' }),
+    });
+    await refetchCats();
+    await queryClient.invalidateQueries({ queryKey: ['ticket-schema'] });
+  };
+
   const handleAssignUser = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!assignUserId) return;
@@ -218,7 +227,7 @@ export const ProjectManageModal: React.FC<ProjectManageModalProps> = ({ project,
             </div>
             <h2 style={{ fontSize: '18px', fontWeight: 700 }}>{project.name} — Project Setup</h2>
           </div>
-          <button type="button" onClick={onClose} style={{ background: 'none', border: 'none', cursor: 'pointer' }}>
+          <button aria-label="Close" type="button" onClick={onClose} style={{ background: 'none', border: 'none', cursor: 'pointer' }}>
             <X size={18} />
           </button>
         </div>
@@ -287,8 +296,13 @@ export const ProjectManageModal: React.FC<ProjectManageModalProps> = ({ project,
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                   {(catsRes?.data || []).map((c) => (
                     <div key={c.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '7px 10px', borderRadius: '6px', backgroundColor: 'var(--bg-card-subtle)', fontSize: '12.5px' }}>
-                      <span style={{ fontWeight: 600 }}>{c.name}</span>
-                      <span className={`badge badge-${c.default_severity}`} style={{ fontSize: '10px' }}>{c.default_severity}</span>
+                      <span style={{ fontWeight: 600, opacity: c.status === 'archived' ? 0.5 : 1 }}>{c.name}</span>
+                      <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <span className={`badge badge-${c.default_severity}`} style={{ fontSize: '10px' }}>{c.default_severity}</span>
+                        <button type="button" onClick={() => handleToggleCategory(c)} className="btn-secondary" style={{ padding: '2px 8px', fontSize: '11px' }}>
+                          {c.status === 'active' ? 'Archive' : 'Restore'}
+                        </button>
+                      </span>
                     </div>
                   ))}
                 </div>

@@ -4,16 +4,19 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
-from sqlalchemy import or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import (
+    assert_can_grant,
     assert_hierarchy_authority,
     check_project_permission,
     get_accessible_projects_query,
     get_current_user,
     get_effective_role_and_permissions,
     require_permission,
+    validate_assignee,
+    validate_team,
 )
 from app.db.session import get_db
 from app.models import (
@@ -36,10 +39,10 @@ router = APIRouter(tags=["Spaces, Projects, Taxonomies & Statuses"])
 
 
 class ProjectCreate(BaseModel):
-    code: str = Field(..., min_length=2, max_length=20)
+    code: str = Field(..., min_length=2, max_length=20, pattern=r"^\s*[A-Za-z0-9][A-Za-z0-9_-]*\s*$")
     name: str = Field(..., min_length=2, max_length=140)
     space_type: str = Field("external", pattern="^(internal|external)$")
-    client_org_name: Optional[str] = None
+    client_org_name: Optional[str] = Field(None, max_length=140)
     description: Optional[str] = None
     health_summary: Optional[str] = None
     team_ids: List[uuid.UUID] = Field(default_factory=list)
@@ -48,8 +51,8 @@ class ProjectCreate(BaseModel):
 
 
 class ProjectUpdate(BaseModel):
-    name: Optional[str] = None
-    client_org_name: Optional[str] = None
+    name: Optional[str] = Field(None, min_length=2, max_length=140)
+    client_org_name: Optional[str] = Field(None, max_length=140)
     description: Optional[str] = None
     status: Optional[str] = Field(None, pattern="^(active|at_risk|on_hold|completed|archived)$")
     health_summary: Optional[str] = None
@@ -75,7 +78,7 @@ class ModuleCreate(BaseModel):
 
 
 class ModuleUpdate(BaseModel):
-    name: Optional[str] = None
+    name: Optional[str] = Field(None, min_length=2, max_length=120)
     description: Optional[str] = None
     visibility: Optional[str] = Field(None, pattern="^(all|internal_only)$")
     default_team_id: Optional[uuid.UUID] = None
@@ -93,7 +96,7 @@ class CategoryCreate(BaseModel):
 
 
 class CategoryUpdate(BaseModel):
-    name: Optional[str] = None
+    name: Optional[str] = Field(None, min_length=2, max_length=120)
     description: Optional[str] = None
     visibility: Optional[str] = Field(None, pattern="^(all|internal_only)$")
     default_severity: Optional[str] = Field(None, pattern="^(critical|high|medium|low)$")
@@ -105,30 +108,34 @@ class StatusCreate(BaseModel):
     project_id: Optional[uuid.UUID] = None
     name: str = Field(..., min_length=2, max_length=80)
     description: Optional[str] = None
-    client_label: str = "In Progress"
+    client_label: str = Field("In Progress", min_length=1, max_length=80)
     is_closed: bool = False
     is_aging: bool = True
     requires_deadline: bool = False
     requires_remarks: bool = False
     applies_to_feedback: bool = True
     auto_close_hours: Optional[int] = Field(None, ge=1, le=720)
-    auto_target_status_name: Optional[str] = None
+    auto_target_status_name: Optional[str] = Field(None, max_length=80)
     sort_order: int = 10
 
 
 class StatusUpdate(BaseModel):
-    name: Optional[str] = None
+    name: Optional[str] = Field(None, min_length=2, max_length=80)
     description: Optional[str] = None
-    client_label: Optional[str] = None
+    client_label: Optional[str] = Field(None, min_length=1, max_length=80)
     is_closed: Optional[bool] = None
     is_aging: Optional[bool] = None
     requires_deadline: Optional[bool] = None
     requires_remarks: Optional[bool] = None
     applies_to_feedback: Optional[bool] = None
-    auto_close_hours: Optional[int] = None
-    auto_target_status_name: Optional[str] = None
+    auto_close_hours: Optional[int] = Field(None, ge=1, le=720)
+    auto_target_status_name: Optional[str] = Field(None, max_length=80)
     sort_order: Optional[int] = None
     status: Optional[str] = Field(None, pattern="^(active|archived)$")
+
+
+def _unique_names(names: List[str]) -> List[str]:
+    return list(dict.fromkeys(n.strip()[:120] for n in names if n.strip()))
 
 
 async def _get_project_or_404(db: AsyncSession, project_id: uuid.UUID) -> Project:
@@ -157,24 +164,29 @@ async def list_projects(
         pid: {"total": 0, "open": 0, "blocked": 0, "closed": 0} for pid in proj_ids
     }
     if proj_ids:
-        t_rows = (
-            await db.execute(
-                select(Ticket.project_id, Ticket.is_blocked, Ticket.is_client_visible, WorkflowStatus.is_closed)
-                .join(WorkflowStatus, Ticket.status_id == WorkflowStatus.id)
-                .where(Ticket.project_id.in_(proj_ids), Ticket.is_deleted.is_(False))
-            )
-        ).all()
         role, _ = await get_effective_role_and_permissions(db, user)
-        for pid, is_blocked, is_client_vis, is_closed in t_rows:
-            if role.dashboard_archetype == "client" and not is_client_vis:
-                continue
-            stats[pid]["total"] += 1
-            if is_closed:
-                stats[pid]["closed"] += 1
-            else:
-                stats[pid]["open"] += 1
-                if is_blocked:
-                    stats[pid]["blocked"] += 1
+        is_open = WorkflowStatus.is_closed.is_(False)
+        stats_stmt = (
+            select(
+                Ticket.project_id,
+                func.count(Ticket.id),
+                func.count(case((is_open, 1))),
+                func.count(case((is_open & Ticket.is_blocked.is_(True), 1))),
+            )
+            .join(WorkflowStatus, Ticket.status_id == WorkflowStatus.id)
+            .where(Ticket.project_id.in_(proj_ids), Ticket.is_deleted.is_(False))
+            .group_by(Ticket.project_id)
+        )
+        is_client = role.dashboard_archetype == "client"
+        if is_client:
+            stats_stmt = stats_stmt.where(Ticket.is_client_visible.is_(True))
+        for pid, total, open_cnt, blocked in (await db.execute(stats_stmt)).all():
+            stats[pid] = {
+                "total": total,
+                "open": open_cnt,
+                "blocked": 0 if is_client else blocked,
+                "closed": total - open_cnt,
+            }
 
     # Load teams per project
     team_map: Dict[uuid.UUID, List[Dict[str, str]]] = {pid: [] for pid in proj_ids}
@@ -233,14 +245,15 @@ async def create_project(
     db.add(proj)
     await db.flush()
 
-    for tid in payload.team_ids:
+    for tid in dict.fromkeys(payload.team_ids):
+        await validate_team(db, tid)
         db.add(ProjectTeam(project_id=proj.id, team_id=tid, assigned_by_id=actor.id))
 
-    for idx, mod_name in enumerate(payload.initial_modules, start=1):
+    for idx, mod_name in enumerate(_unique_names(payload.initial_modules), start=1):
         if mod_name.strip():
             db.add(ProjectModule(project_id=proj.id, name=mod_name.strip(), sort_order=idx))
 
-    cats = payload.initial_categories or ["Bug Report", "Pain Point", "Enhancement"]
+    cats = _unique_names(payload.initial_categories) or ["Bug Report", "Pain Point", "Enhancement"]
     for idx, cat_name in enumerate(cats, start=1):
         if cat_name.strip():
             db.add(ProjectCategory(project_id=proj.id, name=cat_name.strip(), sort_order=idx))
@@ -392,7 +405,9 @@ async def list_project_members(
     db: AsyncSession = Depends(get_db),
 ):
     proj = await _get_project_or_404(db, project_id)
-    await check_project_permission(db, user, proj)
+    role, _ = await check_project_permission(db, user, proj)
+    if role.dashboard_archetype == "client":
+        raise HTTPException(status_code=403, detail="Project roster is internal")
 
     mem_rows = (
         await db.execute(
@@ -475,6 +490,16 @@ async def assign_member_to_project(
 
     assert_hierarchy_authority(user, target.role.hierarchy_rank, target)
 
+    if payload.project_role_id:
+        override = (await db.execute(select(Role).where(Role.id == payload.project_role_id))).scalar_one_or_none()
+        if not override or not override.is_active:
+            raise HTTPException(status_code=400, detail="Project role not found or inactive")
+        if (override.dashboard_archetype == "client") != (target.role.dashboard_archetype == "client"):
+            raise HTTPException(status_code=400, detail="Client and staff roles cannot be mixed in a project override")
+        # An override grants its full permission set, so it is limited like a global role
+        assert_hierarchy_authority(user, override.hierarchy_rank)
+        await assert_can_grant(db, user, [perm.key for perm in override.permissions])
+
     existing = (
         await db.execute(
             select(ProjectMembership).where(
@@ -529,6 +554,9 @@ async def remove_member_from_project(
         )
     ).scalar_one_or_none()
     if existing:
+        target = (await db.execute(select(User).where(User.id == user_id))).scalar_one()
+        if target.id != user.id:
+            assert_hierarchy_authority(user, target.role.hierarchy_rank, target)
         await db.delete(existing)
         await record_audit(
             db,
@@ -590,6 +618,10 @@ async def create_project_module(
 ):
     proj = await _get_project_or_404(db, project_id)
     await check_project_permission(db, user, proj, "taxonomy:manage")
+    if payload.default_team_id:
+        await validate_team(db, payload.default_team_id)
+    if payload.default_assignee_id:
+        await validate_assignee(db, payload.default_assignee_id)
 
     dup = (
         await db.execute(
@@ -637,6 +669,10 @@ async def update_project_module(
 ):
     proj = await _get_project_or_404(db, project_id)
     await check_project_permission(db, user, proj, "taxonomy:manage")
+    if payload.default_team_id:
+        await validate_team(db, payload.default_team_id)
+    if payload.default_assignee_id:
+        await validate_assignee(db, payload.default_assignee_id)
 
     mod = (
         await db.execute(
@@ -786,13 +822,33 @@ async def update_project_category(
     if payload.status is not None:
         cat.status = payload.status
 
+    await record_audit(
+        db,
+        actor=user,
+        action="category.updated",
+        entity_type="project_category",
+        entity_id=str(cat.id),
+        project_id=proj.id,
+        what_changed=f"Updated category '{cat.name}' ({cat.status})",
+    )
     await db.commit()
     return {"status": "success"}
 
 
 # ---------------- Dynamic Workflow Statuses ----------------
 
-def _serialize_status(s: WorkflowStatus) -> Dict[str, Any]:
+def _serialize_status(s: WorkflowStatus, is_client: bool = False) -> Dict[str, Any]:
+    if is_client:
+        # Clients only ever learn the simplified label, not the internal workflow
+        return {
+            "id": str(s.id),
+            "project_id": str(s.project_id) if s.project_id else None,
+            "name": s.client_label,
+            "client_label": s.client_label,
+            "is_closed": s.is_closed,
+            "sort_order": s.sort_order,
+            "status": s.status,
+        }
     return {
         "id": str(s.id),
         "project_id": str(s.project_id) if s.project_id else None,
@@ -816,19 +872,21 @@ def _serialize_status(s: WorkflowStatus) -> Dict[str, Any]:
 async def list_workflow_statuses(
     project_id: Optional[uuid.UUID] = Query(None),
     include_archived: bool = Query(False),
-    _: User = Depends(get_current_user),
+    user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     stmt = select(WorkflowStatus)
     if project_id:
+        await check_project_permission(db, user, await _get_project_or_404(db, project_id))
         stmt = stmt.where(or_(WorkflowStatus.project_id.is_(None), WorkflowStatus.project_id == project_id))
     else:
         stmt = stmt.where(WorkflowStatus.project_id.is_(None))
     if not include_archived:
         stmt = stmt.where(WorkflowStatus.status == "active")
     stmt = stmt.order_by(WorkflowStatus.sort_order.asc(), WorkflowStatus.name.asc())
+    is_client = user.role.dashboard_archetype == "client"
     rows = (await db.execute(stmt)).scalars().all()
-    return {"data": [_serialize_status(s) for s in rows]}
+    return {"data": [_serialize_status(s, is_client) for s in rows]}
 
 
 @router.post("/statuses", status_code=status.HTTP_201_CREATED)
@@ -837,6 +895,8 @@ async def create_workflow_status(
     actor: User = Depends(require_permission("status:manage")),
     db: AsyncSession = Depends(get_db),
 ):
+    if payload.project_id:
+        await check_project_permission(db, actor, await _get_project_or_404(db, payload.project_id))
     ws = WorkflowStatus(**payload.model_dump())
     db.add(ws)
     await db.flush()
@@ -864,7 +924,13 @@ async def update_workflow_status(
     if not ws:
         raise HTTPException(status_code=404, detail="Workflow status not found")
 
+    if ws.project_id:
+        await check_project_permission(db, actor, await _get_project_or_404(db, ws.project_id))
+
+    nullable = {"description", "auto_close_hours", "auto_target_status_name"}
     for k, v in payload.model_dump(exclude_unset=True).items():
+        if v is None and k not in nullable:
+            continue
         setattr(ws, k, v)
 
     await record_audit(
@@ -891,7 +957,8 @@ async def get_ticket_raising_schema(
     """Returns project-exclusive modules, categories, statuses, teams, and role-tailored form rules."""
     proj = await _get_project_or_404(db, project_id)
     role, perms = await check_project_permission(db, user, proj)
-    form_mode = role.ticket_form_mode  # client | developer | business_support | admin
+    is_client = role.dashboard_archetype == "client"
+    form_mode = "client" if is_client else role.ticket_form_mode  # client | developer | business_support | admin
 
     mod_stmt = select(ProjectModule).where(ProjectModule.project_id == proj.id, ProjectModule.status == "active")
     cat_stmt = select(ProjectCategory).where(ProjectCategory.project_id == proj.id, ProjectCategory.status == "active")
@@ -919,7 +986,7 @@ async def get_ticket_raising_schema(
     # Assignable teams and users on this project (hidden from client form)
     assignable_teams: List[Dict[str, str]] = []
     assignable_users: List[Dict[str, str]] = []
-    if form_mode != "client":
+    if not is_client:
         teams_res = (
             await db.execute(
                 select(Team)
@@ -929,7 +996,6 @@ async def get_ticket_raising_schema(
         ).scalars().all()
         assignable_teams = [{"id": str(t.id), "name": t.name, "team_type": t.team_type} for t in teams_res]
 
-        team_ids = [t.id for t in teams_res]
         u_stmt = select(User).join(Role, User.role_id == Role.id).where(
             User.is_active.is_(True),
             Role.dashboard_archetype != "client",
@@ -958,7 +1024,7 @@ async def get_ticket_raising_schema(
             {"id": str(c.id), "name": c.name, "visibility": c.visibility, "default_severity": c.default_severity}
             for c in cats
         ],
-        "statuses": [_serialize_status(s) for s in statuses],
+        "statuses": [_serialize_status(s, is_client) for s in statuses],
         "severities": ["critical", "high", "medium", "low"],
         "assignable_teams": assignable_teams,
         "assignable_users": assignable_users,
@@ -983,13 +1049,29 @@ async def get_business_support_hub(
 
     summary_cards = []
     if proj_ids:
-        tickets = (
-            await db.execute(
-                select(Ticket, WorkflowStatus)
-                .join(WorkflowStatus, Ticket.status_id == WorkflowStatus.id)
-                .where(Ticket.project_id.in_(proj_ids), Ticket.is_deleted.is_(False))
-            )
-        ).all()
+        is_open = WorkflowStatus.is_closed.is_(False)
+        untranslated = (
+            is_open
+            & (func.coalesce(Ticket.bs_translated_brief, "") == "")
+            & (Ticket.raised_by_perspective == "client")
+        )
+        metrics = {
+            row[0]: row[1:]
+            for row in (
+                await db.execute(
+                    select(
+                        Ticket.project_id,
+                        func.count(Ticket.id),
+                        func.count(case((is_open, 1))),
+                        func.count(case((is_open & Ticket.is_blocked.is_(True), 1))),
+                        func.count(case((untranslated, 1))),
+                    )
+                    .join(WorkflowStatus, Ticket.status_id == WorkflowStatus.id)
+                    .where(Ticket.project_id.in_(proj_ids), Ticket.is_deleted.is_(False))
+                    .group_by(Ticket.project_id)
+                )
+            ).all()
+        }
 
         meetings = (
             await db.execute(
@@ -1008,11 +1090,7 @@ async def get_business_support_hub(
             teams_by_proj[pid].append(tname)
 
         for p in projects:
-            p_tickets = [(t, ws) for t, ws in tickets if t.project_id == p.id]
-            open_cnt = sum(1 for _, ws in p_tickets if not ws.is_closed)
-            closed_cnt = sum(1 for _, ws in p_tickets if ws.is_closed)
-            blocked_cnt = sum(1 for t, ws in p_tickets if not ws.is_closed and t.is_blocked)
-            needs_translation = sum(1 for t, ws in p_tickets if not ws.is_closed and not t.bs_translated_brief and t.raised_by_perspective == "client")
+            total, open_cnt, blocked_cnt, needs_translation = metrics.get(p.id, (0, 0, 0, 0))
             p_meetings = [m for m in meetings if m.project_id == p.id][:2]
 
             summary_cards.append({
@@ -1025,9 +1103,9 @@ async def get_business_support_hub(
                 "health_summary": p.health_summary,
                 "teams": teams_by_proj[p.id],
                 "metrics": {
-                    "total": len(p_tickets),
+                    "total": total,
                     "open": open_cnt,
-                    "closed": closed_cnt,
+                    "closed": total - open_cnt,
                     "blocked": blocked_cnt,
                     "needs_translation": needs_translation,
                 },

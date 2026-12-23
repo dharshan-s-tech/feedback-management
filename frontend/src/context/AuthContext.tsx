@@ -5,6 +5,7 @@ export interface ProfileUpdatePayload {
   name?: string;
   username?: string;
   email?: string;
+  current_password?: string;
   shift?: string;
   availability?: UserProfile['availability'];
   backup_assignee_id?: string;
@@ -26,7 +27,7 @@ interface AuthContextValue {
   refreshUser: () => Promise<void>;
   toggleTheme: () => Promise<void>;
   setAvailability: (availability: UserProfile['availability']) => Promise<void>;
-  updateProfile: (payload: ProfileUpdatePayload) => Promise<UserProfile>;
+  updateProfile: (payload: ProfileUpdatePayload) => Promise<UserProfile & { email_pending?: string | null }>;
   hasPermission: (key: string) => boolean;
 }
 
@@ -99,8 +100,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     await refreshUser();
   };
 
-  const updateProfile = async (payload: ProfileUpdatePayload): Promise<UserProfile> => {
-    const res = await apiFetch<{ user: UserProfile }>('/auth/profile', {
+  const updateProfile = async (payload: ProfileUpdatePayload) => {
+    const res = await apiFetch<{ user: UserProfile; email_pending?: string | null }>('/auth/profile', {
       method: 'PATCH',
       body: JSON.stringify(payload),
     });
@@ -108,7 +109,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (res.user.preferences?.theme === 'dark' || res.user.preferences?.theme === 'light') {
       setTheme(res.user.preferences.theme);
     }
-    return res.user;
+    return { ...res.user, email_pending: res.email_pending };
   };
 
   const hasPermission = (key: string) => {

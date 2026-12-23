@@ -16,6 +16,22 @@ SECRET_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
 ]
 
 
+_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+
+def spreadsheet_safe(value: object) -> str:
+    """Neutralises formula injection and strips control characters Excel refuses to store."""
+    cleaned = _CONTROL_CHARS.sub("", "" if value is None else str(value))
+    if cleaned.lstrip()[:1] in ("=", "+", "-", "@") or cleaned[:1] in ("\t", "\r"):
+        return "'" + cleaned
+    return cleaned
+
+
+def single_line(value: str, max_length: int) -> str:
+    """Collapses line breaks and control characters, e.g. for email headers and subjects."""
+    return re.sub(r"[\x00-\x1f\x7f]+", " ", value).strip()[:max_length]
+
+
 @dataclass
 class SanitizedTextResult:
     sanitized_text: str
