@@ -3,6 +3,8 @@ import { useQuery } from '@tanstack/react-query';
 import { UserPlus, Users, X } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { useAuthConfig } from '../lib/authConfig';
+import { useSubmit } from '../lib/useSubmit';
+import { FormError } from '../components/Feedback';
 import { useModalEntrance, useStaggerEntrance } from '../lib/motion';
 
 interface UserRow {
@@ -31,11 +33,11 @@ export const PeopleAndTeamsPage: React.FC = () => {
   const [msg, setMsg] = useState('');
   const [error, setError] = useState('');
 
-  const { data: usersRes, refetch: refetchUsers } = useQuery({
+  const { data: usersRes, refetch: refetchUsers, error: usersError } = useQuery({
     queryKey: ['rbac-users', 'all'],
     queryFn: () => apiFetch<{ data: UserRow[] }>('/rbac/users?include_inactive=true'),
   });
-  const { data: teamsRes, refetch: refetchTeams } = useQuery({
+  const { data: teamsRes, refetch: refetchTeams, error: teamsError } = useQuery({
     queryKey: ['rbac-teams'],
     queryFn: () => apiFetch<{ data: TeamRow[] }>('/rbac/teams'),
   });
@@ -44,6 +46,7 @@ export const PeopleAndTeamsPage: React.FC = () => {
     queryFn: () => apiFetch<{ data: Array<{ id: string; name: string }> }>('/rbac/roles'),
   });
 
+  const shownError = error || usersError?.message || teamsError?.message;
   const users = usersRes?.data || [];
   const teams = teamsRes?.data || [];
   const roles = rolesRes?.data || [];
@@ -98,9 +101,9 @@ export const PeopleAndTeamsPage: React.FC = () => {
         </div>
       </div>
 
-      {error && (
+      {shownError && (
         <div role="alert" className="ops-card" style={{ marginBottom: '14px', padding: '10px 14px', color: 'var(--urgent-text)', fontSize: '12.5px', fontWeight: 600 }}>
-          {error}
+          {shownError}
         </div>
       )}
 
@@ -224,7 +227,7 @@ const AddUserModal: React.FC<{
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [error, setError] = useState('');
+  const { submit, submitting, error } = useSubmit();
   const minLength = useAuthConfig().data?.password_min_length ?? 10;
   const [roleId, setRoleId] = useState(roles[0]?.id || '');
   const [seniority, setSeniority] = useState('junior');
@@ -232,8 +235,7 @@ const AddUserModal: React.FC<{
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError('');
-    try {
+    await submit(async () => {
       const res = await apiFetch<{ temporary_password?: string | null }>('/rbac/users', {
         method: 'POST',
         body: JSON.stringify({
@@ -247,9 +249,7 @@ const AddUserModal: React.FC<{
         }),
       });
       await onCreated(res.temporary_password);
-    } catch (err: any) {
-      setError(err.message || 'Could not create the user');
-    }
+    });
   };
 
   return (
@@ -279,10 +279,10 @@ const AddUserModal: React.FC<{
               {managers.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
             </select>
           </div>
-          {error && <div role="alert" style={{ color: 'var(--urgent-text)' }}>{error}</div>}
+          <FormError message={error} />
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '6px' }}>
             <button type="button" onClick={onClose} className="btn-secondary">Cancel</button>
-            <button type="submit" className="btn-primary">Create User</button>
+            <button type="submit" disabled={submitting} className="btn-primary">{submitting ? 'Creating...' : 'Create User'}</button>
           </div>
         </form>
       </div>
@@ -300,13 +300,17 @@ const AddTeamModal: React.FC<{
   const [teamType, setTeamType] = useState('developer');
   const [memberIds, setMemberIds] = useState<string[]>([]);
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const { submit, submitting, error } = useSubmit();
+
+  const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    await apiFetch('/rbac/teams', {
-      method: 'POST',
-      body: JSON.stringify({ name, team_type: teamType, member_user_ids: memberIds }),
+    return submit(async () => {
+      await apiFetch('/rbac/teams', {
+        method: 'POST',
+        body: JSON.stringify({ name, team_type: teamType, member_user_ids: memberIds }),
+      });
+      await onCreated();
     });
-    await onCreated();
   };
 
   return (
@@ -336,9 +340,10 @@ const AddTeamModal: React.FC<{
               </label>
             ))}
           </div>
+          <FormError message={error} />
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '6px' }}>
             <button type="button" onClick={onClose} className="btn-secondary">Cancel</button>
-            <button type="submit" className="btn-primary">Create Team</button>
+            <button type="submit" disabled={submitting} className="btn-primary">{submitting ? 'Creating...' : 'Create Team'}</button>
           </div>
         </form>
       </div>

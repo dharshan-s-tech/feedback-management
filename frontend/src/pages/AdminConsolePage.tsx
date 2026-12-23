@@ -3,13 +3,18 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { FolderPlus, Settings2, X } from 'lucide-react';
 import { apiFetch, ProjectItem } from '../lib/api';
 import { useModalEntrance, useStaggerEntrance } from '../lib/motion';
+import { FormError, QueryCard } from '../components/Feedback';
+import { useAuth } from '../context/AuthContext';
+import { useSubmit } from '../lib/useSubmit';
 import { ProjectManageModal } from '../components/ProjectManageModal';
 
 export const AdminConsolePage: React.FC = () => {
   const queryClient = useQueryClient();
+  const canCreate = useAuth().hasPermission('project:create');
+  const { submit, submitting, error, setError } = useSubmit();
   const [spaceFilter, setSpaceFilter] = useState<'all' | 'external' | 'internal'>('all');
   const [showNewModal, setShowNewModal] = useState(false);
-  const [managingProject, setManagingProject] = useState<ProjectItem | null>(null);
+  const [managingId, setManagingId] = useState<string | null>(null);
 
   const [pCode, setPCode] = useState('');
   const [pName, setPName] = useState('');
@@ -18,34 +23,44 @@ export const AdminConsolePage: React.FC = () => {
   const [pMods, setPMods] = useState('');
   const [pCats, setPCats] = useState('Pain Point, Bug Report, Feature Request');
 
-  const { data: projectsRes, refetch } = useQuery({
+  const projectsQuery = useQuery({
     queryKey: ['projects'],
     queryFn: () => apiFetch<{ data: ProjectItem[] }>('/projects'),
   });
 
+  const projectsRes = projectsQuery.data;
+  // Looked up on every render, so the open window follows changes such as attached teams
+  const managingProject = projectsRes?.data.find((p) => p.id === managingId);
   const projects = (projectsRes?.data || []).filter((p) => spaceFilter === 'all' || p.space_type === spaceFilter);
   const animRef = useStaggerEntrance('.adm-anim', [projects.length, spaceFilter]);
 
-  const handleCreateProject = async (e: React.FormEvent) => {
+  const openNewModal = () => {
+    setError('');
+    setShowNewModal(true);
+  };
+
+  const handleCreateProject = (e: React.FormEvent) => {
     e.preventDefault();
-    await apiFetch('/projects', {
-      method: 'POST',
-      body: JSON.stringify({
-        code: pCode,
-        name: pName,
-        space_type: pSpace,
-        client_org_name: pSpace === 'external' ? pClient : null,
-        initial_modules: pMods.split(',').map((s) => s.trim()).filter(Boolean),
-        initial_categories: pCats.split(',').map((s) => s.trim()).filter(Boolean),
-      }),
+    return submit(async () => {
+      await apiFetch('/projects', {
+        method: 'POST',
+        body: JSON.stringify({
+          code: pCode,
+          name: pName,
+          space_type: pSpace,
+          client_org_name: pSpace === 'external' ? pClient : null,
+          initial_modules: pMods.split(',').map((s) => s.trim()).filter(Boolean),
+          initial_categories: pCats.split(',').map((s) => s.trim()).filter(Boolean),
+        }),
+      });
+      setPCode('');
+      setPName('');
+      setPClient('');
+      setPMods('');
+      setShowNewModal(false);
+      await projectsQuery.refetch();
+      await queryClient.invalidateQueries({ queryKey: ['bs-hub'] });
     });
-    setPCode('');
-    setPName('');
-    setPClient('');
-    setPMods('');
-    setShowNewModal(false);
-    await refetch();
-    await queryClient.invalidateQueries({ queryKey: ['bs-hub'] });
   };
 
   return (
@@ -69,21 +84,27 @@ export const AdminConsolePage: React.FC = () => {
               {sp === 'all' ? 'All Spaces' : sp === 'external' ? 'External (Clients)' : 'Internal (Teams)'}
             </button>
           ))}
-          <button type="button" onClick={() => setShowNewModal(true)} className="btn-primary">
-            <FolderPlus size={14} /> New Project
-          </button>
+          {canCreate && (
+            <button type="button" onClick={openNewModal} className="btn-primary">
+              <FolderPlus size={14} /> New Project
+            </button>
+          )}
         </div>
       </div>
 
-      {projects.length === 0 ? (
+      {!projectsRes ? (
+        <QueryCard query={projectsQuery} />
+      ) : projects.length === 0 ? (
         <div className="ops-card adm-anim" style={{ textAlign: 'center', padding: '42px 24px' }}>
           <div style={{ fontSize: '16px', fontWeight: 700, marginBottom: '6px' }}>No projects yet</div>
           <p style={{ fontSize: '13px', color: 'var(--text-subtle)', marginBottom: '16px' }}>
             Create your first External (client) or Internal (team) project to start adding modules and assigning teams.
           </p>
-          <button type="button" onClick={() => setShowNewModal(true)} className="btn-primary">
-            <FolderPlus size={14} /> Create First Project
-          </button>
+          {canCreate && (
+            <button type="button" onClick={openNewModal} className="btn-primary">
+              <FolderPlus size={14} /> Create First Project
+            </button>
+          )}
         </div>
       ) : (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(330px, 1fr))', gap: '16px' }}>
@@ -101,7 +122,7 @@ export const AdminConsolePage: React.FC = () => {
                   {p.client_org_name && <div style={{ fontSize: '12px', color: 'var(--text-subtle)' }}>{p.client_org_name}</div>}
                 </div>
 
-                <button type="button" onClick={() => setManagingProject(p)} className="btn-secondary" style={{ padding: '5px 10px', fontSize: '12px' }}>
+                <button type="button" onClick={() => setManagingId(p.id)} className="btn-secondary" style={{ padding: '5px 10px', fontSize: '12px' }}>
                   <Settings2 size={13} /> Manage
                 </button>
               </div>
@@ -129,13 +150,15 @@ export const AdminConsolePage: React.FC = () => {
           pCats={pCats} setPCats={setPCats}
           onClose={() => setShowNewModal(false)}
           onSubmit={handleCreateProject}
+          submitting={submitting}
+          error={error}
         />
       )}
 
       {managingProject && (
         <ProjectManageModal
           project={managingProject}
-          onClose={() => setManagingProject(null)}
+          onClose={() => setManagingId(null)}
         />
       )}
     </div>
@@ -151,7 +174,9 @@ const NewProjectModal: React.FC<{
   pCats: string; setPCats: (v: string) => void;
   onClose: () => void;
   onSubmit: (e: React.FormEvent) => void;
-}> = ({ pCode, setPCode, pName, setPName, pSpace, setPSpace, pClient, setPClient, pMods, setPMods, pCats, setPCats, onClose, onSubmit }) => {
+  submitting: boolean;
+  error: string;
+}> = ({ pCode, setPCode, pName, setPName, pSpace, setPSpace, pClient, setPClient, pMods, setPMods, pCats, setPCats, onClose, onSubmit, submitting, error }) => {
   const modalRef = useModalEntrance();
   return (
     <div className="modal-overlay" onClick={onClose}>
@@ -196,9 +221,10 @@ const NewProjectModal: React.FC<{
             <input type="text" value={pCats} onChange={(e) => setPCats(e.target.value)} style={{ width: '100%', height: '36px', padding: '0 10px' }} />
           </div>
 
+          <FormError message={error} />
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '6px' }}>
             <button type="button" onClick={onClose} className="btn-secondary">Cancel</button>
-            <button type="submit" className="btn-primary">Create Project</button>
+            <button type="submit" disabled={submitting} className="btn-primary">{submitting ? 'Creating...' : 'Create Project'}</button>
           </div>
         </form>
       </div>

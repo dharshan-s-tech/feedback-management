@@ -4,6 +4,8 @@ import { useNavigate } from 'react-router-dom';
 import { AlertTriangle, CheckCircle2, Edit3, FolderGit2, MessageSquareWarning, Save } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { useStaggerEntrance } from '../lib/motion';
+import { useSubmit } from '../lib/useSubmit';
+import { FormError, QueryCard } from '../components/Feedback';
 
 interface HubProjectCard {
   id: string;
@@ -32,23 +34,26 @@ export const BusinessSupportHubPage: React.FC = () => {
   const [summaryDraft, setSummaryDraft] = useState('');
   const [statusDraft, setStatusDraft] = useState('active');
 
-  const { data } = useQuery({
+  const { submit, submitting, error, setError } = useSubmit();
+
+  const hubQuery = useQuery({
     queryKey: ['bs-hub'],
     queryFn: () => apiFetch<{ projects: HubProjectCard[] }>('/dashboards/business-support'),
   });
 
-  const projects = (data?.projects || []).filter((p) => spaceFilter === 'all' || p.space_type === spaceFilter);
+  const projects = (hubQuery.data?.projects || []).filter((p) => spaceFilter === 'all' || p.space_type === spaceFilter);
   const animRef = useStaggerEntrance('.bs-card', [projects.length, spaceFilter]);
 
-  const handleSaveHealth = async (projectId: string) => {
-    await apiFetch(`/projects/${projectId}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ health_summary: summaryDraft, status: statusDraft }),
+  const handleSaveHealth = (projectId: string) =>
+    submit(async () => {
+      await apiFetch(`/projects/${projectId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ health_summary: summaryDraft, status: statusDraft }),
+      });
+      setEditingId(null);
+      await queryClient.invalidateQueries({ queryKey: ['bs-hub'] });
+      await queryClient.invalidateQueries({ queryKey: ['projects'] });
     });
-    setEditingId(null);
-    await queryClient.invalidateQueries({ queryKey: ['bs-hub'] });
-    await queryClient.invalidateQueries({ queryKey: ['projects'] });
-  };
 
   return (
     <div ref={animRef} className="page-canvas">
@@ -74,6 +79,11 @@ export const BusinessSupportHubPage: React.FC = () => {
         </div>
       </div>
 
+      {!hubQuery.data && <QueryCard query={hubQuery} />}
+      {hubQuery.data && projects.length === 0 && (
+        <div className="ops-card" style={{ fontSize: '13px', color: 'var(--text-subtle)' }}>No projects to show.</div>
+      )}
+
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(380px, 1fr))', gap: '16px' }}>
         {projects.map((p) => (
           <div key={p.id} className="ops-card bs-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
@@ -96,6 +106,7 @@ export const BusinessSupportHubPage: React.FC = () => {
                 className="btn-secondary"
                 style={{ padding: '5px 9px', fontSize: '11.5px' }}
                 onClick={() => {
+                  setError('');
                   setEditingId(p.id);
                   setSummaryDraft(p.health_summary || '');
                   setStatusDraft(p.status);
@@ -137,9 +148,10 @@ export const BusinessSupportHubPage: React.FC = () => {
                   <option value="completed">Completed</option>
                 </select>
                 <textarea rows={2} value={summaryDraft} onChange={(e) => setSummaryDraft(e.target.value)} style={{ padding: '6px 8px', fontSize: '12.5px' }} />
+                <FormError message={error} />
                 <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '6px' }}>
                   <button type="button" className="btn-secondary" onClick={() => setEditingId(null)}>Cancel</button>
-                  <button type="button" className="btn-primary" onClick={() => handleSaveHealth(p.id)}><Save size={12} /> Save</button>
+                  <button type="button" className="btn-primary" disabled={submitting} onClick={() => handleSaveHealth(p.id)}><Save size={12} /> {submitting ? 'Saving...' : 'Save'}</button>
                 </div>
               </div>
             ) : (

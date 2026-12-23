@@ -11,6 +11,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { PAGE_PERMISSIONS } from '../lib/access';
 
 interface AppShellProps {
   children: React.ReactNode;
@@ -25,12 +26,16 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onRaiseTicket }) =
 
   const archetype = user.role.dashboard_archetype;
 
+  // Same rule as the route guards in App: staff only, by portal type or permission
+  const canOpen = (permissions: string[]) =>
+    archetype === 'admin' || (archetype !== 'client' && permissions.some(hasPermission));
+
   const navItems: Array<{ to: string; label: string; icon: React.ComponentType<any>; show: boolean }> = [
     {
       to: '/admin',
       label: 'Projects',
       icon: FolderKanban,
-      show: archetype === 'admin' || hasPermission('project:create') || hasPermission('taxonomy:manage'),
+      show: canOpen(PAGE_PERMISSIONS.admin),
     },
     {
       to: '/support',
@@ -60,13 +65,13 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onRaiseTicket }) =
       to: '/people',
       label: 'People & Teams',
       icon: Users,
-      show: archetype === 'admin' || hasPermission('user:manage') || hasPermission('team:manage'),
+      show: canOpen(PAGE_PERMISSIONS.people),
     },
     {
       to: '/settings',
       label: 'Settings',
       icon: SlidersHorizontal,
-      show: archetype === 'admin' || hasPermission('status:manage') || hasPermission('audit:view'),
+      show: canOpen(PAGE_PERMISSIONS.settings),
     },
   ];
 

@@ -1,7 +1,7 @@
 from __future__ import annotations
 import secrets
 import uuid
-from typing import List, Optional
+from typing import Iterable, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, EmailStr, Field
@@ -86,20 +86,25 @@ def _assert_client_boundary(archetype: str, permission_keys: List[str]) -> None:
             raise HTTPException(status_code=400, detail=f"Client roles cannot hold staff permissions: {', '.join(extra)}")
 
 
-async def _assert_staff(db: AsyncSession, *user_ids: Optional[uuid.UUID]) -> None:
-    """Managers, backups, team leads and members must be existing staff accounts."""
-    wanted = {uid for uid in user_ids if uid}
+async def _assert_staff(
+    db: AsyncSession, *user_ids: Optional[uuid.UUID], unchanged: Iterable[Optional[uuid.UUID]] = ()
+) -> None:
+    """
+    Managers, backups, team leads and members must be active staff accounts.
+    `unchanged` lists references already stored, so a colleague who has since left does not block an edit.
+    """
+    wanted = {uid for uid in user_ids if uid} - set(unchanged)
     if not wanted:
         return
     found = (
         await db.execute(
             select(func.count(User.id))
             .join(Role, User.role_id == Role.id)
-            .where(User.id.in_(wanted), Role.dashboard_archetype != "client")
+            .where(User.id.in_(wanted), User.is_active.is_(True), Role.dashboard_archetype != "client")
         )
     ).scalar_one()
     if found != len(wanted):
-        raise HTTPException(status_code=400, detail="Referenced user not found or not a staff account")
+        raise HTTPException(status_code=400, detail="Referenced user not found, inactive, or not a staff account")
 
 
 async def _assert_super_admin_remains(db: AsyncSession, target: User) -> None:
@@ -420,7 +425,12 @@ async def update_user(
         raise HTTPException(status_code=404, detail="User not found")
 
     assert_hierarchy_authority(actor, target.role.hierarchy_rank, target)
-    await _assert_staff(db, payload.reports_to_id, payload.backup_assignee_id)
+    await _assert_staff(
+        db,
+        payload.reports_to_id,
+        payload.backup_assignee_id,
+        unchanged=(target.reports_to_id, target.backup_assignee_id),
+    )
 
     if payload.name is not None:
         target.name = payload.name.strip()
@@ -563,7 +573,12 @@ async def replace_team_members(
     team = res.scalar_one_or_none()
     if not team:
         raise HTTPException(status_code=404, detail="Team not found")
-    await _assert_staff(db, payload.lead_user_id, *payload.member_user_ids)
+    await _assert_staff(
+        db,
+        payload.lead_user_id,
+        *payload.member_user_ids,
+        unchanged=[team.lead_user_id, *(m.user_id for m in team.memberships)],
+    )
 
     if payload.lead_user_id is not None:
         team.lead_user_id = payload.lead_user_id

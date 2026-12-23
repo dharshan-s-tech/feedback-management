@@ -2,7 +2,6 @@ import React, { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   BarChart3,
-  Download,
   Filter,
   Search,
   Columns3,
@@ -14,8 +13,10 @@ import {
   ArrowUpDown,
 } from 'lucide-react';
 import { Bar, BarChart, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { API_BASE, apiFetch, ProjectItem, TicketRow, WorkflowStatusItem } from '../lib/api';
+import { apiFetch, ProjectItem, TicketRow, WorkflowStatusItem } from '../lib/api';
 import { useSearchParams } from 'react-router-dom';
+import { DownloadButton, FormError, TableNote } from '../components/Feedback';
+import { useSubmit } from '../lib/useSubmit';
 import { useAuth } from '../context/AuthContext';
 import { useSlideReveal, useStaggerEntrance } from '../lib/motion';
 
@@ -72,6 +73,9 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
   const [bulkOwnerId, setBulkOwnerId] = useState('');
   const [bulkStatusId, setBulkStatusId] = useState('');
   const [bulkDeadline, setBulkDeadline] = useState('');
+
+  const bulk = useSubmit();
+  const meeting = useSubmit();
 
   // Meeting note form
   const [mnTitle, setMnTitle] = useState('');
@@ -139,10 +143,11 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
     return p.toString();
   }, [projectId, spaceType, moduleId, severity, statusId, source, raisedBy, dateFrom, dateTo, search, onlyMine, sortBy, sortDir, page, pageSize]);
 
-  const { data: ticketsRes, isLoading } = useQuery({
+  const ticketsQuery = useQuery({
     queryKey: ['tickets', queryString],
     queryFn: () => apiFetch<{ data: TicketRow[]; total: number }>(`/tickets?${queryString}`),
   });
+  const ticketsRes = ticketsQuery.data;
   const tickets = ticketsRes?.data || [];
   const total = ticketsRes?.total || 0;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
@@ -160,7 +165,7 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
   });
 
   const meetingProjectId = projectId || projects[0]?.id;
-  const { data: meetingsRes, refetch: refetchMeetings } = useQuery({
+  const { data: meetingsRes, refetch: refetchMeetings, error: meetingsError } = useQuery({
     queryKey: ['meeting-notes', meetingProjectId],
     queryFn: () =>
       apiFetch<{ data: Array<{ id: string; title: string; meeting_date: string; summary: string; attendees: string[] }> }>(
@@ -240,40 +245,44 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
     );
   };
 
-  const handleBulkApply = async () => {
+  const handleBulkApply = () => {
     if (selectedIds.length === 0) return;
-    await apiFetch('/tickets/bulk-update', {
-      method: 'POST',
-      body: JSON.stringify({
-        ticket_ids: selectedIds,
-        action_owner_id: bulkOwnerId || undefined,
-        status_id: bulkStatusId || undefined,
-        deadline_date: bulkDeadline || undefined,
-      }),
+    return bulk.submit(async () => {
+      await apiFetch('/tickets/bulk-update', {
+        method: 'POST',
+        body: JSON.stringify({
+          ticket_ids: selectedIds,
+          action_owner_id: bulkOwnerId || undefined,
+          status_id: bulkStatusId || undefined,
+          deadline_date: bulkDeadline || undefined,
+        }),
+      });
+      setSelectedIds([]);
+      setBulkOwnerId('');
+      setBulkStatusId('');
+      setBulkDeadline('');
+      await queryClient.invalidateQueries({ queryKey: ['tickets'] });
     });
-    setSelectedIds([]);
-    setBulkOwnerId('');
-    setBulkStatusId('');
-    setBulkDeadline('');
-    await queryClient.invalidateQueries({ queryKey: ['tickets'] });
   };
 
-  const handleSaveMeetingNote = async (e: React.FormEvent) => {
+  const handleSaveMeetingNote = (e: React.FormEvent) => {
     e.preventDefault();
     if (!meetingProjectId || !mnTitle.trim()) return;
-    await apiFetch(`/projects/${meetingProjectId}/meeting-notes`, {
-      method: 'POST',
-      body: JSON.stringify({
-        title: mnTitle,
-        attendees: mnAttendees.split(',').map((s) => s.trim()).filter(Boolean),
-        summary: mnSummary,
-        ticket_ids: selectedIds,
-      }),
+    return meeting.submit(async () => {
+      await apiFetch(`/projects/${meetingProjectId}/meeting-notes`, {
+        method: 'POST',
+        body: JSON.stringify({
+          title: mnTitle,
+          attendees: mnAttendees.split(',').map((s) => s.trim()).filter(Boolean),
+          summary: mnSummary,
+          ticket_ids: selectedIds,
+        }),
+      });
+      setMnTitle('');
+      setMnAttendees('');
+      setMnSummary('');
+      await refetchMeetings();
     });
-    setMnTitle('');
-    setMnAttendees('');
-    setMnSummary('');
-    refetchMeetings();
   };
 
   return (
@@ -298,7 +307,7 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
           </button>
 
           {!isClient && (
-            <button type="button" onClick={() => setShowMeetingModal(true)} className="btn-secondary">
+            <button type="button" onClick={() => { meeting.setError(''); setShowMeetingModal(true); }} className="btn-secondary">
               <Calendar size={14} />
               <span>Meeting Notes</span>
             </button>
@@ -341,14 +350,7 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
             </div>
           )}
 
-          <a
-            href={`${API_BASE}/tickets/export.xlsx?${queryString}`}
-            className="btn-secondary"
-            style={{ textDecoration: 'none' }}
-          >
-            <Download size={14} />
-            <span>Export Excel</span>
-          </a>
+          <DownloadButton path={`/tickets/export.xlsx?${queryString}`} fileName="opsdesk-tickets.xlsx" label="Export Excel" />
         </div>
       </div>
 
@@ -531,10 +533,8 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
             </tr>
           </thead>
           <tbody>
-            {isLoading ? (
-              <tr><td colSpan={12} style={{ textAlign: 'center', padding: '28px', color: 'var(--text-subtle)' }}>Loading observations...</td></tr>
-            ) : tickets.length === 0 ? (
-              <tr><td colSpan={12} style={{ textAlign: 'center', padding: '28px', color: 'var(--text-subtle)' }}>No matching tickets found.</td></tr>
+            {tickets.length === 0 ? (
+              <TableNote colSpan={12} query={ticketsQuery} isEmpty empty="No matching tickets found." />
             ) : (
               tickets.map((t) => (
                 <tr key={t.id} className="clickable" onClick={() => onSelectTicket(t.id)}>
@@ -624,8 +624,12 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
           style={{
             position: 'fixed',
             bottom: '20px',
-            left: '50%',
-            transform: 'translateX(-50%)',
+            // Centred with margins: the slide-in animation overwrites any CSS transform
+            left: '20px',
+            right: '20px',
+            width: 'fit-content',
+            margin: '0 auto',
+            flexWrap: 'wrap',
             zIndex: 80,
             display: 'flex',
             alignItems: 'center',
@@ -637,6 +641,7 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
           <span style={{ fontSize: '12.5px', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '6px' }}>
             <CheckSquare size={15} color="var(--primary)" /> {selectedIds.length} selected
           </span>
+          <FormError message={bulk.error} />
           <select value={bulkOwnerId} onChange={(e) => setBulkOwnerId(e.target.value)} style={{ height: '32px', padding: '0 8px', fontSize: '12px' }}>
             <option value="">Assign owner...</option>
             {staffUsers.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
@@ -646,8 +651,8 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
             {statuses.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
           </select>
           <input type="date" value={bulkDeadline} onChange={(e) => setBulkDeadline(e.target.value)} style={{ height: '32px', padding: '0 8px', fontSize: '12px' }} />
-          <button type="button" onClick={handleBulkApply} className="btn-primary">Apply Bulk</button>
-          <button type="button" onClick={() => setSelectedIds([])} className="btn-secondary">Clear</button>
+          <button type="button" onClick={handleBulkApply} disabled={bulk.submitting} className="btn-primary">{bulk.submitting ? 'Applying...' : 'Apply Bulk'}</button>
+          <button type="button" onClick={() => { setSelectedIds([]); bulk.setError(''); }} className="btn-secondary">Clear</button>
         </div>
       )}
 
@@ -670,7 +675,8 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
               <input type="text" required value={mnTitle} onChange={(e) => setMnTitle(e.target.value)} placeholder="Meeting title (e.g. CAG Weekly Sync)" style={{ height: '34px', padding: '0 10px' }} />
               <input type="text" value={mnAttendees} onChange={(e) => setMnAttendees(e.target.value)} placeholder="Attendees (comma-separated)" style={{ height: '34px', padding: '0 10px' }} />
               <textarea rows={3} required value={mnSummary} onChange={(e) => setMnSummary(e.target.value)} placeholder="Summary & decisions (links automatically to any checked rows in table)" style={{ padding: '8px 10px' }} />
-              <button type="submit" className="btn-primary" style={{ alignSelf: 'flex-end' }}>Save Meeting Note</button>
+              <FormError message={meeting.error || meetingsError?.message} />
+              <button type="submit" disabled={meeting.submitting} className="btn-primary" style={{ alignSelf: 'flex-end' }}>{meeting.submitting ? 'Saving...' : 'Save Meeting Note'}</button>
             </form>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>

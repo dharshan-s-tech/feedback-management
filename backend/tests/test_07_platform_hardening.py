@@ -166,6 +166,9 @@ async def test_quarantine_then_rescan(client, monkeypatch):
     monkeypatch.setattr(scanner_module.ClamAVScanner, "_instream", clean)
     await worker.rescan_quarantined_evidence({})
     assert (await client.get(f"/evidence/{att['id']}/download-url")).status_code == 200
+    async with TestSessionLocal() as db:
+        log = (await db.execute(select(AuditLog).where(AuditLog.action == "evidence.rescanned", AuditLog.entity_id == att["id"]))).scalar_one()
+        assert log.project_id  # without it the entry is hidden from project-scoped viewers
 
 
 async def test_oversized_bodies_are_rejected(client, monkeypatch):

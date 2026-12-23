@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { X, Plus, Paperclip, Mic, Square } from 'lucide-react';
 import { apiFetch, ProjectItem, Severity } from '../lib/api';
+import { FormError } from './Feedback';
 import { useModalEntrance, useSlideReveal } from '../lib/motion';
 
 interface TicketSchemaResponse {
@@ -34,7 +35,7 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
   const modalRef = useModalEntrance();
   const queryClient = useQueryClient();
 
-  const { data: projectsRes } = useQuery({
+  const { data: projectsRes, isLoading: projectsLoading, error: projectsError } = useQuery({
     queryKey: ['projects'],
     queryFn: () => apiFetch<{ data: ProjectItem[] }>('/projects'),
   });
@@ -70,7 +71,7 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
     }
   }, [projects, projectId]);
 
-  const { data: schema } = useQuery({
+  const { data: schema, isLoading: schemaLoading, error: schemaError } = useQuery({
     queryKey: ['ticket-schema', projectId],
     queryFn: () => apiFetch<TicketSchemaResponse>(`/projects/${projectId}/ticket-schema`),
     enabled: Boolean(projectId),
@@ -239,11 +240,11 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
           </button>
         </div>
 
-        {error && (
-          <div style={{ padding: '10px', borderRadius: '6px', backgroundColor: 'var(--urgent-bg)', color: 'var(--urgent-text)', fontSize: '12.5px', marginBottom: '14px' }}>
-            {error}
-          </div>
-        )}
+        <div style={{ marginBottom: '14px' }}>
+          <FormError message={error || projectsError?.message || schemaError?.message} />
+          {(projectsLoading || schemaLoading) && <p style={{ fontSize: '12.5px', color: 'var(--text-subtle)' }}>Loading form...</p>}
+          {projectsRes && projects.length === 0 && <p style={{ fontSize: '12.5px' }}>You are not assigned to any project yet.</p>}
+        </div>
 
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '14px', fontSize: '13px' }}>
           <div>
@@ -464,7 +465,9 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
                     multiple
                     hidden
                     onChange={(e) => {
-                      if (e.target.files) setFiles((prev) => [...prev, ...Array.from(e.target.files!)]);
+                      const picked = Array.from(e.target.files || []);
+                      e.target.value = ''; // so the same file can be picked again
+                      setFiles((prev) => [...prev, ...picked]);
                     }}
                   />
                 </label>
@@ -485,7 +488,7 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
             <button type="button" onClick={onClose} className="btn-secondary">
               Cancel
             </button>
-            <button type="submit" disabled={submitting} className="btn-primary">
+            <button type="submit" disabled={submitting || !schema} className="btn-primary">
               <Plus size={14} />
               <span>{submitting ? 'Submitting...' : 'Submit Ticket'}</span>
             </button>

@@ -109,13 +109,14 @@ async def rescan_quarantined_evidence(ctx) -> int:
     async with AsyncSessionLocal() as db:
         pending = (
             await db.execute(
-                select(Attachment)
+                select(Attachment, Ticket.project_id)
+                .join(Ticket, Ticket.id == Attachment.ticket_id)
                 .where(Attachment.scan_verdict == ScanVerdict.UNAVAILABLE.value)
                 .order_by(Attachment.created_at.asc())
                 .limit(20)
             )
-        ).scalars().all()
-        for att in pending:
+        ).all()
+        for att, project_id in pending:
             path = vault_path(att.storage_key)
             try:
                 data = await asyncio.to_thread(Path(path).read_bytes)
@@ -127,7 +128,7 @@ async def rescan_quarantined_evidence(ctx) -> int:
             att.scan_verdict = result.verdict.value
             released += result.verdict == ScanVerdict.CLEAN
             if result.verdict != ScanVerdict.CLEAN:
-                os.unlink(path)
+                await asyncio.to_thread(os.unlink, path)
             await record_audit(
                 db,
                 actor=None,
@@ -136,6 +137,7 @@ async def rescan_quarantined_evidence(ctx) -> int:
                 action="evidence.rescanned",
                 entity_type="attachment",
                 entity_id=str(att.id),
+                project_id=project_id,
                 ticket_id=att.ticket_id,
                 what_changed=f"Rescanned evidence '{att.file_name}' (verdict={att.scan_verdict})",
             )

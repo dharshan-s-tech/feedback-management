@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { Layers, Plus, ShieldCheck } from 'lucide-react';
 import { apiFetch, ProjectItem, TicketRow } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
+import { QueryCard, TableNote } from '../components/Feedback';
 import { useStaggerEntrance } from '../lib/motion';
 
 export const DeveloperWorkspacePage: React.FC<{ onSelectTicket: (id: string) => void }> = ({
@@ -12,17 +13,17 @@ export const DeveloperWorkspacePage: React.FC<{ onSelectTicket: (id: string) => 
   const { user } = useAuth();
   const navigate = useNavigate();
 
-  const { data: projectsRes } = useQuery({
+  const projectsQuery = useQuery({
     queryKey: ['projects'],
     queryFn: () => apiFetch<{ data: ProjectItem[] }>('/projects'),
   });
-  const projects = projectsRes?.data || [];
+  const projects = projectsQuery.data?.data || [];
 
-  const { data: myTicketsRes } = useQuery({
+  const myTicketsQuery = useQuery({
     queryKey: ['tickets', 'only_mine=true'],
     queryFn: () => apiFetch<{ data: TicketRow[]; total: number }>('/tickets?only_mine=true&page_size=15'),
   });
-  const myTickets = myTicketsRes?.data || [];
+  const myTickets = myTicketsQuery.data?.data || [];
 
   const ref = useStaggerEntrance('.dev-anim', [projects.length, myTickets.length]);
 
@@ -38,7 +39,9 @@ export const DeveloperWorkspacePage: React.FC<{ onSelectTicket: (id: string) => 
       <h2 className="dev-anim" style={{ fontSize: '14px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-subtle)', marginBottom: '10px' }}>
         My Assigned Projects ({projects.length})
       </h2>
-      {projects.length === 0 ? (
+      {!projectsQuery.data ? (
+        <QueryCard query={projectsQuery} />
+      ) : projects.length === 0 ? (
         <div className="ops-card dev-anim" style={{ marginBottom: '24px', color: 'var(--text-subtle)', fontSize: '13px' }}>
           No projects assigned to you yet. Ask your Super Admin or Lead to assign you to an Internal or External project.
         </div>
@@ -83,7 +86,7 @@ export const DeveloperWorkspacePage: React.FC<{ onSelectTicket: (id: string) => 
           </thead>
           <tbody>
             {myTickets.length === 0 ? (
-              <tr><td colSpan={7} style={{ textAlign: 'center', padding: '24px', color: 'var(--text-subtle)' }}>No tickets currently assigned directly to you.</td></tr>
+              <TableNote colSpan={7} query={myTicketsQuery} isEmpty empty="No tickets currently assigned directly to you." />
             ) : (
               myTickets.map((t) => (
                 <tr key={t.id} className="clickable" onClick={() => onSelectTicket(t.id)}>
@@ -116,17 +119,17 @@ export const ClientPortalPage: React.FC<{
   onSelectTicket: (id: string) => void;
 }> = ({ onRaiseForProject, onSelectTicket }) => {
   const { user } = useAuth();
-  const { data: projectsRes } = useQuery({
+  const projectsQuery = useQuery({
     queryKey: ['projects'],
     queryFn: () => apiFetch<{ data: ProjectItem[] }>('/projects'),
   });
-  const projects = projectsRes?.data || [];
+  const projects = projectsQuery.data?.data || [];
 
-  const { data: ticketsRes, isLoading, error } = useQuery({
+  const ticketsQuery = useQuery({
     queryKey: ['tickets', 'client-home'],
     queryFn: () => apiFetch<{ data: TicketRow[] }>('/tickets?page_size=15'),
   });
-  const tickets = ticketsRes?.data || [];
+  const tickets = ticketsQuery.data?.data || [];
 
   const ref = useStaggerEntrance('.cli-anim', [projects.length, tickets.length]);
 
@@ -144,7 +147,9 @@ export const ClientPortalPage: React.FC<{
         </div>
       </div>
 
-      {projects.length === 0 ? (
+      {!projectsQuery.data ? (
+        <QueryCard query={projectsQuery} />
+      ) : projects.length === 0 ? (
         <div className="ops-card cli-anim" style={{ marginBottom: '24px', color: 'var(--text-subtle)', fontSize: '13px' }}>
           No external projects are assigned to your account yet. Once an Admin or Business Support assigns you to an external project, you can submit feedback and track status here.
         </div>
@@ -195,13 +200,7 @@ export const ClientPortalPage: React.FC<{
             </tr>
           </thead>
           <tbody>
-            {tickets.length === 0 && (
-              <tr>
-                <td colSpan={7} style={{ textAlign: 'center', padding: '24px', color: 'var(--text-subtle)' }}>
-                  {isLoading ? 'Loading...' : error ? error.message : 'No observations yet.'}
-                </td>
-              </tr>
-            )}
+            <TableNote colSpan={7} query={ticketsQuery} isEmpty={tickets.length === 0} empty="No observations yet." />
             {tickets.map((t) => (
               <tr key={t.id} className="clickable" onClick={() => onSelectTicket(t.id)}>
                 <td className="font-mono" style={{ fontWeight: 700, color: 'var(--primary)' }}>{t.serial_no}</td>

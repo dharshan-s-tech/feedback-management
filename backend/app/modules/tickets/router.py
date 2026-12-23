@@ -204,7 +204,7 @@ async def _serialize_ticket_row(
         "id": str(t.id),
         "serial_no": t.serial_no,
         "ticket_number": t.ticket_number,
-        "ticket_token": t.ticket_token,
+        "ticket_token": None if is_client else t.ticket_token,
         "project": {"id": str(p.id), "code": p.code, "name": p.name, "space_type": p.space_type},
         "module": {"id": str(mod.id), "name": mod.name} if mod and _visible(mod, is_client) else None,
         "category": {"id": str(cat.id), "name": cat.name} if cat and _visible(cat, is_client) else None,
@@ -962,7 +962,7 @@ async def list_meeting_notes(
         await db.execute(
             select(MeetingNoteTicket.meeting_note_id, Ticket.id, Ticket.ticket_number, Ticket.serial_no)
             .join(Ticket, Ticket.id == MeetingNoteTicket.ticket_id)
-            .where(Ticket.project_id == proj.id)
+            .where(Ticket.project_id == proj.id, Ticket.is_deleted.is_(False))
         )
     ).all()
     link_map: Dict[uuid.UUID, List[Dict[str, Any]]] = {}
@@ -1011,7 +1011,11 @@ async def create_meeting_note(
     linked_ids = set(payload.ticket_ids)
     if linked_ids:
         valid = (
-            await db.execute(select(func.count(Ticket.id)).where(Ticket.id.in_(linked_ids), Ticket.project_id == proj.id))
+            await db.execute(
+                select(func.count(Ticket.id)).where(
+                    Ticket.id.in_(linked_ids), Ticket.project_id == proj.id, Ticket.is_deleted.is_(False)
+                )
+            )
         ).scalar_one()
         if valid != len(linked_ids):
             raise HTTPException(status_code=400, detail="Linked tickets must belong to this project")

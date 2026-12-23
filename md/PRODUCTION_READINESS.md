@@ -15,7 +15,7 @@ What was found while preparing Opsdesk for public release, what changed, and wha
 | **Accounts** | B-09: email change without password; no recovery; no address check | Password required, new addresses confirmed by email, password reset, sessions end on password or email change |
 | **Sessions** | Refresh tokens could be reused | Rotated on use; a replayed token ends all sessions of that user |
 | **Audit log** | Parallel writes could break the hash chain; logs crossed projects | Ordered, locked chain; logs limited to accessible projects |
-| **Interface** | F-01 to F-05: hidden errors, duplicate tickets, open microphone, endless loading | Fixed; errors without their own form message appear as a notification |
+| **Interface** | F-01 to F-05: hidden errors, duplicate tickets, open microphone, endless loading | Fixed; every form shows its own error and blocks a second submit |
 | **Configuration** | Default password in the UI, tunnel host names in the Vite config, sample secrets accepted | All settings come from the environment; production refuses unsafe values |
 | **Privacy** | Fonts loaded from Google on every visit | Fonts are bundled; the app makes no third-party requests |
 

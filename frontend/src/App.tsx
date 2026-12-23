@@ -15,6 +15,7 @@ import { SettingsAndLogsPage } from './pages/SettingsAndLogsPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { ResetPasswordPage } from './pages/ResetPasswordPage';
 import { VerifyEmailPage } from './pages/VerifyEmailPage';
+import { PAGE_PERMISSIONS } from './lib/access';
 import { ApiError, apiFetch, TicketRow } from './lib/api';
 
 const queryClient = new QueryClient({
@@ -106,7 +107,6 @@ const AuthenticatedApp: React.FC = () => {
   const homeRoute = defaultRouteForArchetype(user.role.dashboard_archetype);
   const archetype = user.role.dashboard_archetype;
 
-  // The permission lists mirror the sidebar in AppShell, so every visible link opens
   const guard = (
     allowed: Array<'admin' | 'business_support' | 'developer' | 'client'>,
     element: React.ReactElement,
@@ -122,7 +122,7 @@ const AuthenticatedApp: React.FC = () => {
     <AppShell onRaiseTicket={() => setRaiseModalProjectId(null)}>
       <Routes>
         <Route path="/login" element={<Navigate to={location.state?.from || homeRoute} replace />} />
-        <Route path="/admin" element={guard(['admin', 'business_support'], <AdminConsolePage />, ['project:create', 'taxonomy:manage'])} />
+        <Route path="/admin" element={guard(['admin'], <AdminConsolePage />, PAGE_PERMISSIONS.admin)} />
         <Route path="/support" element={guard(['admin', 'business_support'], <BusinessSupportHubPage />)} />
         <Route path="/dev" element={guard(['developer'], <DeveloperWorkspacePage onSelectTicket={(id) => setSelectedTicketId(id)} />)} />
         <Route
@@ -140,8 +140,8 @@ const AuthenticatedApp: React.FC = () => {
           path="/tickets/:ticketNumber"
           element={<TicketLink onOpen={setSelectedTicketId} onMissing={() => showToast('Ticket not found or not accessible', true)} />}
         />
-        <Route path="/people" element={guard(['admin'], <PeopleAndTeamsPage />, ['user:manage', 'team:manage'])} />
-        <Route path="/settings" element={guard(['admin', 'business_support'], <SettingsAndLogsPage />, ['status:manage', 'audit:view'])} />
+        <Route path="/people" element={guard(['admin'], <PeopleAndTeamsPage />, PAGE_PERMISSIONS.people)} />
+        <Route path="/settings" element={guard(['admin'], <SettingsAndLogsPage />, PAGE_PERMISSIONS.settings)} />
         <Route path="/profile" element={<ProfilePage />} />
         <Route path="/config" element={<Navigate to="/admin" replace />} />
         <Route path="/audit" element={<Navigate to="/settings" replace />} />

@@ -9,6 +9,8 @@ import {
   Severity,
 } from '../lib/api';
 import { useModalEntrance } from '../lib/motion';
+import { useSubmit } from '../lib/useSubmit';
+import { FormError } from './Feedback';
 
 interface ProjectManageModalProps {
   project: ProjectItem;
@@ -20,18 +22,19 @@ export const ProjectManageModal: React.FC<ProjectManageModalProps> = ({ project,
   const queryClient = useQueryClient();
   const [tab, setTab] = useState<'taxonomies' | 'people' | 'email'>('taxonomies');
   const [msg, setMsg] = useState('');
+  const { submit, submitting, error, setError } = useSubmit();
 
-  const { data: modsRes, refetch: refetchMods } = useQuery({
+  const { data: modsRes, error: modsError } = useQuery({
     queryKey: ['modules', project.id, 'all'],
     queryFn: () => apiFetch<{ data: ProjectModuleItem[] }>(`/projects/${project.id}/modules?include_archived=true`),
   });
 
-  const { data: catsRes, refetch: refetchCats } = useQuery({
+  const { data: catsRes, error: catsError } = useQuery({
     queryKey: ['categories', project.id, 'all'],
     queryFn: () => apiFetch<{ data: ProjectCategoryItem[] }>(`/projects/${project.id}/categories?include_archived=true`),
   });
 
-  const { data: membersRes, refetch: refetchMembers } = useQuery({
+  const { data: membersRes, refetch: refetchMembers, error: membersError } = useQuery({
     queryKey: ['project-members', project.id],
     queryFn: () =>
       apiFetch<{
@@ -47,7 +50,7 @@ export const ProjectManageModal: React.FC<ProjectManageModalProps> = ({ project,
     enabled: tab === 'people',
   });
 
-  const { data: usersRes } = useQuery({
+  const { data: usersRes, error: usersError } = useQuery({
     queryKey: ['rbac-users', 'active'],
     queryFn: () =>
       apiFetch<{
@@ -56,19 +59,19 @@ export const ProjectManageModal: React.FC<ProjectManageModalProps> = ({ project,
     enabled: tab === 'people',
   });
 
-  const { data: teamsRes } = useQuery({
+  const { data: teamsRes, error: teamsError } = useQuery({
     queryKey: ['rbac-teams'],
     queryFn: () => apiFetch<{ data: Array<{ id: string; name: string; team_type: string }> }>('/rbac/teams'),
     enabled: tab === 'people',
   });
 
-  const { data: rolesRes } = useQuery({
+  const { data: rolesRes, error: rolesError } = useQuery({
     queryKey: ['rbac-roles'],
     queryFn: () => apiFetch<{ data: Array<{ id: string; name: string }> }>('/rbac/roles'),
     enabled: tab === 'people',
   });
 
-  const { data: routesRes, refetch: refetchRoutes } = useQuery({
+  const { data: routesRes, refetch: refetchRoutes, error: routesError } = useQuery({
     queryKey: ['email-routes', project.id],
     queryFn: () =>
       apiFetch<{
@@ -105,103 +108,129 @@ export const ProjectManageModal: React.FC<ProjectManageModalProps> = ({ project,
     setTimeout(() => setMsg(''), 2500);
   };
 
-  const handleAddModule = async (e: React.FormEvent) => {
+  const refreshTaxonomy = () =>
+    Promise.all(
+      [['modules', project.id], ['categories', project.id], ['ticket-schema']].map((queryKey) =>
+        queryClient.invalidateQueries({ queryKey })
+      )
+    );
+
+  const loadError = modsError || catsError || membersError || usersError || teamsError || rolesError || routesError;
+
+  const switchTab = (next: typeof tab) => {
+    setTab(next);
+    setError('');
+  };
+
+  const handleAddModule = (e: React.FormEvent) => {
     e.preventDefault();
     if (!modName.trim()) return;
-    await apiFetch(`/projects/${project.id}/modules`, {
-      method: 'POST',
-      body: JSON.stringify({ name: modName, visibility: modVis }),
+    return submit(async () => {
+      await apiFetch(`/projects/${project.id}/modules`, {
+        method: 'POST',
+        body: JSON.stringify({ name: modName, visibility: modVis }),
+      });
+      setModName('');
+      await refreshTaxonomy();
+      flash('Module added');
     });
-    setModName('');
-    await refetchMods();
-    await queryClient.invalidateQueries({ queryKey: ['ticket-schema'] });
-    flash('Module added');
   };
 
-  const handleToggleModule = async (m: ProjectModuleItem) => {
-    await apiFetch(`/projects/${project.id}/modules/${m.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ status: m.status === 'active' ? 'archived' : 'active' }),
+  const handleToggleModule = (m: ProjectModuleItem) =>
+    submit(async () => {
+      await apiFetch(`/projects/${project.id}/modules/${m.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: m.status === 'active' ? 'archived' : 'active' }),
+      });
+      await refreshTaxonomy();
     });
-    await refetchMods();
-  };
 
-  const handleAddCategory = async (e: React.FormEvent) => {
+  const handleAddCategory = (e: React.FormEvent) => {
     e.preventDefault();
     if (!catName.trim()) return;
-    await apiFetch(`/projects/${project.id}/categories`, {
-      method: 'POST',
-      body: JSON.stringify({ name: catName, visibility: 'all', default_severity: catSev }),
+    return submit(async () => {
+      await apiFetch(`/projects/${project.id}/categories`, {
+        method: 'POST',
+        body: JSON.stringify({ name: catName, visibility: 'all', default_severity: catSev }),
+      });
+      setCatName('');
+      await refreshTaxonomy();
+      flash('Category added');
     });
-    setCatName('');
-    await refetchCats();
-    flash('Category added');
   };
 
-  const handleToggleCategory = async (c: ProjectCategoryItem) => {
-    await apiFetch(`/projects/${project.id}/categories/${c.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ status: c.status === 'active' ? 'archived' : 'active' }),
+  const handleToggleCategory = (c: ProjectCategoryItem) =>
+    submit(async () => {
+      await apiFetch(`/projects/${project.id}/categories/${c.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: c.status === 'active' ? 'archived' : 'active' }),
+      });
+      await refreshTaxonomy();
     });
-    await refetchCats();
-    await queryClient.invalidateQueries({ queryKey: ['ticket-schema'] });
-  };
 
-  const handleAssignUser = async (e: React.FormEvent) => {
+  const handleAssignUser = (e: React.FormEvent) => {
     e.preventDefault();
     if (!assignUserId) return;
-    await apiFetch(`/projects/${project.id}/members`, {
-      method: 'POST',
-      body: JSON.stringify({ user_id: assignUserId, project_role_id: assignRoleOverrideId || null }),
+    return submit(async () => {
+      await apiFetch(`/projects/${project.id}/members`, {
+        method: 'POST',
+        body: JSON.stringify({ user_id: assignUserId, project_role_id: assignRoleOverrideId || null }),
+      });
+      setAssignUserId('');
+      await refetchMembers();
+      flash('User assigned');
     });
-    setAssignUserId('');
-    await refetchMembers();
-    flash('User assigned');
   };
 
-  const handleRemoveUser = async (userId: string) => {
-    await apiFetch(`/projects/${project.id}/members/${userId}`, { method: 'DELETE' });
-    await refetchMembers();
-  };
+  const handleRemoveUser = (userId: string) =>
+    submit(async () => {
+      await apiFetch(`/projects/${project.id}/members/${userId}`, { method: 'DELETE' });
+      await refetchMembers();
+    });
 
-  const handleAssignTeam = async (e: React.FormEvent) => {
+  const handleAssignTeam = (e: React.FormEvent) => {
     e.preventDefault();
     if (!assignTeamId) return;
-    await apiFetch(`/projects/${project.id}/teams`, {
-      method: 'POST',
-      body: JSON.stringify({ team_id: assignTeamId }),
+    return submit(async () => {
+      await apiFetch(`/projects/${project.id}/teams`, {
+        method: 'POST',
+        body: JSON.stringify({ team_id: assignTeamId }),
+      });
+      setAssignTeamId('');
+      await refetchMembers();
+      await queryClient.invalidateQueries({ queryKey: ['projects'] });
+      flash('Team attached');
     });
-    setAssignTeamId('');
-    await refetchMembers();
-    await queryClient.invalidateQueries({ queryKey: ['projects'] });
-    flash('Team attached');
   };
 
-  const handleRemoveTeam = async (teamId: string) => {
-    await apiFetch(`/projects/${project.id}/teams/${teamId}`, { method: 'DELETE' });
-    await refetchMembers();
-    await queryClient.invalidateQueries({ queryKey: ['projects'] });
-  };
+  const handleRemoveTeam = (teamId: string) =>
+    submit(async () => {
+      await apiFetch(`/projects/${project.id}/teams/${teamId}`, { method: 'DELETE' });
+      await refetchMembers();
+      await queryClient.invalidateQueries({ queryKey: ['projects'] });
+    });
 
-  const handleSaveRoute = async (e: React.FormEvent) => {
+  const handleSaveRoute = (e: React.FormEvent) => {
     e.preventDefault();
     if (!routeLeader.trim()) return;
-    await apiFetch(`/projects/${project.id}/email-routes`, {
-      method: 'PUT',
-      body: JSON.stringify({
-        module_id: routeModId || null,
-        leader_name: routeLeader,
-        to_emails: routeTo.split(',').map((s) => s.trim()).filter(Boolean),
-        cc_emails: routeCc.split(',').map((s) => s.trim()).filter(Boolean),
-        notify_on_new_feedback: true,
-        notify_on_status_change: true,
-      }),
+    return submit(async () => {
+      await apiFetch(`/projects/${project.id}/email-routes`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          module_id: routeModId || null,
+          leader_name: routeLeader,
+          to_emails: routeTo.split(',').map((s) => s.trim()).filter(Boolean),
+          cc_emails: routeCc.split(',').map((s) => s.trim()).filter(Boolean),
+          notify_on_new_feedback: true,
+          notify_on_status_change: true,
+        }),
+      });
+      setRouteLeader('');
+      setRouteTo('');
+      setRouteCc('');
+      await refetchRoutes();
+      flash('Email alert rule saved');
     });
-    setRouteLeader('');
-    setRouteTo('');
-    setRouteCc('');
-    await refetchRoutes();
-    flash('Email alert rule saved');
   };
 
   const eligibleUsers = (usersRes?.data || []).filter(
@@ -234,13 +263,13 @@ export const ProjectManageModal: React.FC<ProjectManageModalProps> = ({ project,
 
         {/* Sub-tabs */}
         <div style={{ padding: '12px 24px', borderBottom: '1px solid var(--border-subtle)', display: 'flex', gap: '8px', alignItems: 'center' }}>
-          <button type="button" onClick={() => setTab('taxonomies')} className={tab === 'taxonomies' ? 'btn-primary' : 'btn-secondary'}>
+          <button type="button" onClick={() => switchTab('taxonomies')} className={tab === 'taxonomies' ? 'btn-primary' : 'btn-secondary'}>
             <Layers size={14} /> Modules & Categories
           </button>
-          <button type="button" onClick={() => setTab('people')} className={tab === 'people' ? 'btn-primary' : 'btn-secondary'}>
+          <button type="button" onClick={() => switchTab('people')} className={tab === 'people' ? 'btn-primary' : 'btn-secondary'}>
             <Users size={14} /> People & Teams
           </button>
-          <button type="button" onClick={() => setTab('email')} className={tab === 'email' ? 'btn-primary' : 'btn-secondary'}>
+          <button type="button" onClick={() => switchTab('email')} className={tab === 'email' ? 'btn-primary' : 'btn-secondary'}>
             <Mail size={14} /> Email Alerts
           </button>
           {msg && <span style={{ marginLeft: 'auto', fontSize: '12px', fontWeight: 600, color: 'var(--resolved-text)' }}>✓ {msg}</span>}
@@ -248,6 +277,7 @@ export const ProjectManageModal: React.FC<ProjectManageModalProps> = ({ project,
 
         {/* Body */}
         <div style={{ padding: '20px 24px', overflowY: 'auto', flex: 1, display: 'flex', flexDirection: 'column', gap: '18px' }}>
+          <FormError message={error || loadError?.message} />
           {tab === 'taxonomies' && (
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '18px' }}>
               {/* Modules */}
@@ -261,7 +291,7 @@ export const ProjectManageModal: React.FC<ProjectManageModalProps> = ({ project,
                     <option value="all">Public</option>
                     <option value="internal_only">Internal</option>
                   </select>
-                  <button type="submit" className="btn-primary" style={{ padding: '0 10px', height: '32px' }}><Plus size={14} /></button>
+                  <button type="submit" disabled={submitting} className="btn-primary" style={{ padding: '0 10px', height: '32px' }} aria-label="Add"><Plus size={14} /></button>
                 </form>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                   {(modsRes?.data || []).map((m) => (
@@ -270,7 +300,7 @@ export const ProjectManageModal: React.FC<ProjectManageModalProps> = ({ project,
                         <span style={{ fontWeight: 600, opacity: m.status === 'archived' ? 0.5 : 1 }}>{m.name}</span>
                         <span className="badge badge-medium" style={{ marginLeft: '6px', fontSize: '10px' }}>{m.visibility === 'all' ? 'Client + Dev' : 'Internal'}</span>
                       </div>
-                      <button type="button" onClick={() => handleToggleModule(m)} className="btn-secondary" style={{ padding: '2px 8px', fontSize: '11px' }}>
+                      <button type="button" disabled={submitting} onClick={() => handleToggleModule(m)} className="btn-secondary" style={{ padding: '2px 8px', fontSize: '11px' }}>
                         {m.status === 'active' ? 'Archive' : 'Restore'}
                       </button>
                     </div>
@@ -291,7 +321,7 @@ export const ProjectManageModal: React.FC<ProjectManageModalProps> = ({ project,
                     <option value="medium">Medium</option>
                     <option value="low">Low</option>
                   </select>
-                  <button type="submit" className="btn-primary" style={{ padding: '0 10px', height: '32px' }}><Plus size={14} /></button>
+                  <button type="submit" disabled={submitting} className="btn-primary" style={{ padding: '0 10px', height: '32px' }} aria-label="Add"><Plus size={14} /></button>
                 </form>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                   {(catsRes?.data || []).map((c) => (
@@ -299,7 +329,7 @@ export const ProjectManageModal: React.FC<ProjectManageModalProps> = ({ project,
                       <span style={{ fontWeight: 600, opacity: c.status === 'archived' ? 0.5 : 1 }}>{c.name}</span>
                       <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                         <span className={`badge badge-${c.default_severity}`} style={{ fontSize: '10px' }}>{c.default_severity}</span>
-                        <button type="button" onClick={() => handleToggleCategory(c)} className="btn-secondary" style={{ padding: '2px 8px', fontSize: '11px' }}>
+                        <button type="button" disabled={submitting} onClick={() => handleToggleCategory(c)} className="btn-secondary" style={{ padding: '2px 8px', fontSize: '11px' }}>
                           {c.status === 'active' ? 'Archive' : 'Restore'}
                         </button>
                       </span>
@@ -325,7 +355,7 @@ export const ProjectManageModal: React.FC<ProjectManageModalProps> = ({ project,
                       <option value="">Use Global Role</option>
                       {(rolesRes?.data || []).map((r) => <option key={r.id} value={r.id}>Override: {r.name}</option>)}
                     </select>
-                    <button type="submit" className="btn-primary" style={{ height: '32px' }}>Assign</button>
+                    <button type="submit" disabled={submitting} className="btn-primary" style={{ height: '32px' }}>Assign</button>
                   </div>
                 </form>
 
@@ -338,7 +368,7 @@ export const ProjectManageModal: React.FC<ProjectManageModalProps> = ({ project,
                           {m.project_role_name || m.global_role}
                         </span>
                       </div>
-                      <button type="button" onClick={() => handleRemoveUser(m.user_id)} className="btn-secondary" style={{ padding: '3px 7px' }}>
+                      <button type="button" disabled={submitting} onClick={() => handleRemoveUser(m.user_id)} className="btn-secondary" aria-label="Remove" style={{ padding: '3px 7px' }}>
                         <Trash2 size={12} />
                       </button>
                     </div>
@@ -354,7 +384,7 @@ export const ProjectManageModal: React.FC<ProjectManageModalProps> = ({ project,
                     <option value="">Select team...</option>
                     {(teamsRes?.data || []).map((t) => <option key={t.id} value={t.id}>{t.name} ({t.team_type})</option>)}
                   </select>
-                  <button type="submit" className="btn-primary" style={{ height: '32px' }}>Attach</button>
+                  <button type="submit" disabled={submitting} className="btn-primary" style={{ height: '32px' }}>Attach</button>
                 </form>
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '4px' }}>
@@ -364,7 +394,7 @@ export const ProjectManageModal: React.FC<ProjectManageModalProps> = ({ project,
                         <strong>{t.name}</strong>
                         <span className="badge badge-medium" style={{ marginLeft: '6px', fontSize: '10px' }}>{t.team_type}</span>
                       </div>
-                      <button type="button" onClick={() => handleRemoveTeam(t.id)} className="btn-secondary" style={{ padding: '3px 7px' }}>
+                      <button type="button" disabled={submitting} onClick={() => handleRemoveTeam(t.id)} className="btn-secondary" aria-label="Remove" style={{ padding: '3px 7px' }}>
                         <Trash2 size={12} />
                       </button>
                     </div>
@@ -388,7 +418,7 @@ export const ProjectManageModal: React.FC<ProjectManageModalProps> = ({ project,
                 <input type="text" value={routeTo} onChange={(e) => setRouteTo(e.target.value)} placeholder="To emails (comma-separated)" style={{ height: '34px', padding: '0 10px', fontSize: '12.5px' }} />
                 <div style={{ display: 'flex', gap: '8px' }}>
                   <input type="text" value={routeCc} onChange={(e) => setRouteCc(e.target.value)} placeholder="CC emails (comma-separated)" style={{ flex: 1, height: '34px', padding: '0 10px', fontSize: '12.5px' }} />
-                  <button type="submit" className="btn-primary"><Save size={13} /> Save Rule</button>
+                  <button type="submit" disabled={submitting} className="btn-primary"><Save size={13} /> Save Rule</button>
                 </div>
               </form>
 

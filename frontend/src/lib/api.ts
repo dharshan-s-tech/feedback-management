@@ -101,7 +101,7 @@ export interface TicketRow {
   id: string;
   serial_no: number;
   ticket_number: string;
-  ticket_token: string;
+  ticket_token: string | null;
   project: { id: string; code: string; name: string; space_type: SpaceType };
   module: { id: string; name: string } | null;
   category: { id: string; name: string } | null;
@@ -204,13 +204,13 @@ export function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   return pending;
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function send(path: string, init?: RequestInit): Promise<Response> {
   const isFormData = init?.body instanceof FormData;
   const headers: Record<string, string> = isFormData
     ? {}
     : { 'Content-Type': 'application/json' };
 
-  const send = () =>
+  const attempt = () =>
     fetch(`${API_BASE}${path}`, {
       credentials: 'include',
       ...init,
@@ -218,11 +218,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
         ...headers,
         ...(init?.headers as Record<string, string> | undefined),
       },
+    }).catch(() => {
+      throw new ApiError('Cannot reach the server. Check your connection and try again.');
     });
 
-  let res = await send();
+  let res = await attempt();
   if (res.status === 401 && !NO_REFRESH.some((p) => path.startsWith(p)) && (await refreshSession())) {
-    res = await send();
+    res = await attempt();
   }
 
   if (!res.ok) {
@@ -230,5 +232,19 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError(errorDetail(body, `HTTP ${res.status}`));
   }
 
+  return res;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await send(path, init);
   return (res.status === 204 ? undefined : await res.json()) as T;
+}
+
+export async function downloadFile(path: string, fileName: string): Promise<void> {
+  const url = URL.createObjectURL(await (await send(path)).blob());
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fileName;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }

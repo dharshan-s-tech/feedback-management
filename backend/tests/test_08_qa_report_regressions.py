@@ -1,9 +1,9 @@
-"""Regressions for md/QA_PRODUCTION_TEST_REPORT.md; IDs refer to that report."""
+"""Regressions for the internal QA report; IDs refer to that report."""
 import uuid
 
 from sqlalchemy import select
 
-from app.models import AuditLog, EmailDeliveryLog, Permission, Project, ProjectMembership, Role, User
+from app.models import AuditLog, EmailDeliveryLog, Permission, Project, ProjectMembership, Role, Team, User
 from tests.conftest import TestSessionLocal, login_as
 from tests.test_06_authorization_and_sessions import PW, make_user, new_ticket, other, project, role_id  # noqa: F401
 
@@ -163,3 +163,46 @@ async def test_archived_taxonomy_and_departed_default_assignee(client):
     assert res.status_code == 400
     async with TestSessionLocal() as db:
         assert (await db.execute(select(AuditLog.id).limit(1))).first()
+
+
+async def test_inactive_team_cannot_be_attached(client):
+    await login_as(client, "superadmin@opsdesk-test.com")
+    proj = await project(client, "EXTA")
+    team_id = (await client.post("/rbac/teams", json={"name": uuid.uuid4().hex, "team_type": "developer"})).json()["team_id"]
+    async with TestSessionLocal() as db:
+        (await db.get(Team, uuid.UUID(team_id))).is_active = False
+        await db.commit()
+    assert (await client.post(f"/projects/{proj['id']}/teams", json={"team_id": team_id})).status_code == 404
+
+
+async def test_inactive_staff_cannot_be_newly_referenced(client):
+    leaver, member = await make_user("junior_dev"), await make_user("junior_dev")
+    await login_as(client, "superadmin@opsdesk-test.com")
+    body = {"name": uuid.uuid4().hex, "team_type": "developer", "member_user_ids": [str(leaver.id)]}
+    team_id = (await client.post("/rbac/teams", json=body)).json()["team_id"]
+    assert (await client.patch(f"/rbac/users/{leaver.id}", json={"is_active": False})).status_code == 200
+
+    assert (await client.post("/rbac/teams", json={**body, "name": uuid.uuid4().hex})).status_code == 400
+    assert (await client.patch(f"/rbac/users/{member.id}", json={"reports_to_id": str(leaver.id)})).status_code == 400
+    # The roster can still be edited while it contains someone who has left
+    roster = {"member_user_ids": [str(leaver.id), str(member.id)]}
+    assert (await client.put(f"/rbac/teams/{team_id}/members", json=roster)).status_code == 200
+
+
+async def test_meeting_notes_ignore_deleted_tickets(client):
+    await login_as(client, "superadmin@opsdesk-test.com")
+    proj = await project(client, "EXTA")
+    ticket = await new_ticket(client, proj)
+    url = f"/projects/{proj['id']}/meeting-notes"
+    note = {"title": uuid.uuid4().hex, "summary": "Weekly sync", "ticket_ids": [ticket["id"]]}
+    assert (await client.post(url, json=note)).status_code == 201
+    assert (await client.delete(f"/tickets/{ticket['id']}")).status_code == 200
+    assert (await client.post(url, json=note)).status_code == 400
+    saved = next(n for n in (await client.get(url)).json()["data"] if n["title"] == note["title"])
+    assert saved["linked_tickets"] == []
+
+
+async def test_reply_token_is_not_sent_to_clients(client):
+    await login_as(client, "clienta@opsdesk-test.com")
+    rows = (await client.get("/tickets")).json()["data"]
+    assert rows and all(r["ticket_token"] is None for r in rows)

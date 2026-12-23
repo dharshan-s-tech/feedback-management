@@ -346,10 +346,10 @@ async def assign_team_to_project(
     proj = await _get_project_or_404(db, project_id)
     await check_project_permission(db, user, proj, "project:assign_members")
 
-    t_res = await db.execute(select(Team).where(Team.id == payload.team_id))
+    t_res = await db.execute(select(Team).where(Team.id == payload.team_id, Team.is_active.is_(True)))
     team = t_res.scalar_one_or_none()
     if not team:
-        raise HTTPException(status_code=404, detail="Team not found")
+        raise HTTPException(status_code=404, detail="Team not found or inactive")
 
     dup = await db.execute(
         select(ProjectTeam).where(ProjectTeam.project_id == proj.id, ProjectTeam.team_id == team.id)

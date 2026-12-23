@@ -57,6 +57,8 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
   );
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [commenting, setCommenting] = useState(false);
+  const [uploading, setUploading] = useState(false);
 
   useEffect(() => {
     if (ticket) {
@@ -108,8 +110,9 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
 
   const handlePostComment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!ticket || !commentText.trim()) return;
+    if (!ticket || commenting || !commentText.trim()) return;
     setError('');
+    setCommenting(true);
     try {
       await apiFetch(`/tickets/${ticket.id}/comments`, {
         method: 'POST',
@@ -122,12 +125,15 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
       await refetch();
     } catch (err: any) {
       setError(err.message || 'Failed to post comment');
+    } finally {
+      setCommenting(false);
     }
   };
 
   const handleUploadEvidence = async (file: File) => {
     if (!ticket) return;
     setError('');
+    setUploading(true);
     try {
       const fd = new FormData();
       fd.append('ticket_id', ticket.id);
@@ -136,6 +142,8 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
       await refetch();
     } catch (err: any) {
       setError(err.message || 'Upload rejected');
+    } finally {
+      setUploading(false);
     }
   };
 
@@ -227,7 +235,7 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
             </div>
 
             {error && (
-              <div style={{ margin: '12px 24px 0', padding: '10px 12px', borderRadius: '6px', backgroundColor: 'var(--urgent-bg)', color: 'var(--urgent-text)', fontSize: '12.5px' }}>
+              <div role="alert" style={{ margin: '12px 24px 0', padding: '10px 12px', borderRadius: '6px', backgroundColor: 'var(--urgent-bg)', color: 'var(--urgent-text)', fontSize: '12.5px' }}>
                 {error}
               </div>
             )}
@@ -275,12 +283,15 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
                     </span>
                     <label className="btn-secondary" style={{ padding: '4px 10px', fontSize: '11.5px', cursor: 'pointer' }}>
                       <Paperclip size={13} />
-                      <span>Upload File</span>
+                      <span>{uploading ? 'Uploading...' : 'Upload File'}</span>
                       <input
                         type="file"
                         hidden
+                        disabled={uploading}
                         onChange={(e) => {
-                          if (e.target.files?.[0]) handleUploadEvidence(e.target.files[0]);
+                          const file = e.target.files?.[0];
+                          e.target.value = ''; // so the same file can be picked again
+                          if (file) handleUploadEvidence(file);
                         }}
                       />
                     </label>
@@ -358,9 +369,9 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
                         placeholder={isClient ? 'Reply to support team...' : 'Add comment or internal engineering note...'}
                         style={{ flex: 1, height: '36px', padding: '0 12px', fontSize: '13px' }}
                       />
-                      <button type="submit" className="btn-primary">
+                      <button type="submit" disabled={commenting} className="btn-primary">
                         <Send size={13} />
-                        <span>Send</span>
+                        <span>{commenting ? 'Sending...' : 'Send'}</span>
                       </button>
                     </div>
                   </form>
