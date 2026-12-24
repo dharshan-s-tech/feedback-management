@@ -202,8 +202,13 @@ code, .font-mono {
   width: 100%;
 }
 
+:root { --sidebar-width: 248px; }
+
+/* Centred over the page content, clear of the sidebar */
+.bulk-bar { left: calc(var(--sidebar-width) + 20px); right: 20px; }
+
 .sidebar {
-  width: 248px;
+  width: var(--sidebar-width);
   background-color: var(--bg-sidebar);
   color: var(--text-on-dark);
   display: flex;
@@ -393,3 +398,102 @@ code, .font-mono {
 ::-webkit-scrollbar { width: 6px; height: 6px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: var(--border-subtle); border-radius: 4px; }
+
+/* Form fields inside modals */
+.ops-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ops-field > span {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-subtle);
+}
+
+.ops-field > small {
+  font-size: 11px;
+  color: var(--text-subtle);
+}
+
+.ops-field > input,
+.ops-field > select {
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+}
+
+.ops-field > textarea {
+  width: 100%;
+  padding: 8px 10px;
+  resize: vertical;
+}
+
+.ops-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 12px;
+}
+
+.ops-card:has(> .ops-table) {
+  overflow-x: auto;
+}
+
+.menu-button {
+  display: none;
+}
+
+/* Phones and small tablets: the sidebar slides in over the page and columns stack */
+@media (max-width: 860px) {
+  .bulk-bar { left: 20px; }
+  .sidebar {
+    position: fixed;
+    left: 0;
+    visibility: hidden;
+    transform: translateX(-100%);
+    transition: transform 0.2s ease, visibility 0.2s;
+    z-index: 95;
+  }
+
+  .sidebar.open {
+    visibility: visible;
+    transform: none;
+  }
+
+  .sidebar-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 94;
+    background-color: rgba(25, 17, 12, 0.6);
+  }
+
+  .menu-button {
+    display: inline-flex;
+  }
+
+  .topbar {
+    padding: 0 14px;
+  }
+
+  .page-canvas {
+    padding: 16px 14px 40px;
+  }
+
+  .modal-overlay {
+    padding: 8px;
+  }
+
+  /* Column layouts are set inline, so only !important can override them. Tile rows keep their columns. */
+  .page-canvas [style*="grid-template-columns"]:not([style*="repeat(4"]),
+  .modal-content [style*="grid-template-columns"] {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar {
+    transition: none;
+  }
+}

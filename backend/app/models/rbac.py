@@ -3,7 +3,7 @@ import datetime
 import uuid
 from typing import Any, List, Optional
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, func
+from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, String, Text, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -90,6 +90,13 @@ class User(Base):
     email_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
     # Embedded in every JWT; incrementing it signs the user out everywhere
     token_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    # Registered by themselves and not looked at by an administrator yet (otherwise inactive = deactivated)
+    pending_approval: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    # Two-factor sign-in. The secret is set during enrolment and only counts once totp_enabled is true.
+    totp_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    totp_secret_enc: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    totp_last_step: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)  # refuses replayed codes
+    recovery_code_hashes: Mapped[List[str]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

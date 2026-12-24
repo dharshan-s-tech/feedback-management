@@ -2,12 +2,30 @@ from __future__ import annotations
 import re
 import secrets
 import uuid
-from typing import Optional
+from typing import Dict, Optional
 
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Ticket, WorkflowStatus
+
+# Permissions that unlock each editable field; holding any one of them is enough
+_DEV_OR_TRIAGE = ("ticket:triage", "ticket:update_dev_status")
+FIELD_PERMISSIONS: Dict[str, tuple[str, ...]] = {
+    "module_id": ("ticket:triage",),
+    "category_id": ("ticket:triage",),
+    "severity": ("ticket:triage",),
+    "subject": ("ticket:triage",),
+    "assigned_team_id": ("ticket:triage", "ticket:assign"),
+    "bs_translated_brief": ("ticket:translate",),
+    "client_status_note": ("ticket:publish_client_update",),
+    "is_client_visible": ("ticket:triage", "ticket:publish_client_update"),
+    "status_id": _DEV_OR_TRIAGE,
+    "remarks": _DEV_OR_TRIAGE,
+    "deadline_date": _DEV_OR_TRIAGE,
+    "is_blocked": _DEV_OR_TRIAGE,
+    "blocker_reason": _DEV_OR_TRIAGE,
+}
 
 # Matches numbers produced by generate_ticket_number, e.g. "WEB-48213"
 TICKET_NUMBER_RE = re.compile(r"\b([A-Z0-9][A-Z0-9_-]{1,19}-\d{5,9})\b")

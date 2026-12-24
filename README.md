@@ -147,7 +147,20 @@ ts=$(date +%s)
 sig=$(printf '%s.%s' "$ts" "$body" | openssl dgst -sha256 -hmac "$WEBHOOK_SECRET" | awk '{print $NF}')
 ```
 
-Opsdesk does not poll mailboxes itself. The addresses under *Settings → Source Mailboxes* decide which project incoming mail belongs to.
+Opsdesk can also read mailboxes itself. Connect them under *Settings → Source Mailboxes*:
+
+| Provider | You need |
+| :--- | :--- |
+| IMAP over SSL | Server, user name and an app password |
+| Gmail / Google Workspace | OAuth client ID, client secret and a refresh token |
+| Microsoft 365 | Tenant ID, client ID and client secret of an app allowed to read the mailbox over IMAP |
+| Inbound webhook | Nothing; mail arrives through the signed webhook above |
+
+The `worker` service checks each mailbox at its own interval, and *Sync Now* checks it at once. The first check marks where to start, so mail that is already in the folder is not imported. Credentials are encrypted in the database and never shown again. The limits are the `MAILBOX_*` settings.
+
+### Two-factor sign-in
+
+Everyone can turn on an authenticator app under *Profile → Security & Preferences*. Set `TWO_FACTOR_REQUIRED_FOR` to `admin`, `staff` or `all` to make it mandatory; affected people must then set it up before they can do anything else. An administrator can reset it for somebody who lost their device under *People & Teams*.
 
 See [SECURITY.md](SECURITY.md) for the security checklist and [.env.example](.env.example) for all common settings.
 

@@ -19,6 +19,7 @@ from app.db.seed import seed_initial_data
 from app.db.session import AsyncSessionLocal, engine
 from app.modules.audit_logging.router import router as audit_router
 from app.modules.auth.router import create_first_super_admin, router as auth_router
+from app.modules.auth.two_factor import router as two_factor_router
 from app.modules.email_ingestion.router import router as email_ingestion_router
 from app.modules.email_notifications.router import router as email_notifications_router
 from app.modules.evidence_vault.router import router as evidence_router
@@ -119,6 +120,7 @@ async def add_security_headers(request: Request, call_next):
 
 
 app.include_router(auth_router, prefix=settings.API_V1_STR)
+app.include_router(two_factor_router, prefix=settings.API_V1_STR)
 app.include_router(rbac_router, prefix=settings.API_V1_STR)
 app.include_router(projects_router, prefix=settings.API_V1_STR)
 app.include_router(tickets_router, prefix=settings.API_V1_STR)

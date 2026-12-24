@@ -5,34 +5,49 @@ from typing import Iterable, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.deps import (
     CLIENT_PERMISSIONS,
     assert_can_grant,
     assert_hierarchy_authority,
+    get_session_user,
     require_permission,
     require_staff,
+)
+from app.core.options import (
+    ARCHETYPES,
+    AVAILABILITIES,
+    COMMENT_VISIBILITIES,
+    PROJECT_STATUSES,
+    SENIORITIES,
+    SEVERITIES,
+    SPACE_TYPES,
+    TAXONOMY_VISIBILITIES,
+    TEAM_TYPES,
+    TICKET_SOURCES,
+    as_list,
+    one_of,
 )
 from app.core.security import NewPassword, hash_password_async
 from app.db.session import get_db
 from app.models import Permission, Role, Team, TeamMembership, Ticket, User, WorkflowStatus
 from app.modules.auth.router import _clean_username, _generate_unique_username
+from app.modules.auth.two_factor import record_two_factor_change
+from app.services import two_factor
 from app.services.audit_service import record_audit
 
 router = APIRouter(prefix="/rbac", tags=["Dynamic RBAC, Users & Teams"])
-
-
-AVAILABILITY_PATTERN = "^(available|on_break|offline|on_leave)$"
 
 
 class RoleCreate(BaseModel):
     slug: str = Field(..., min_length=2, max_length=64)
     name: str = Field(..., min_length=2, max_length=120)
     description: Optional[str] = None
-    dashboard_archetype: str = Field("developer", pattern="^(admin|business_support|developer|client)$")
-    ticket_form_mode: str = Field("developer", pattern="^(admin|business_support|developer|client)$")
+    dashboard_archetype: str = Field("developer", pattern=one_of(ARCHETYPES))
+    ticket_form_mode: str = Field("developer", pattern=one_of(ARCHETYPES))
     hierarchy_rank: int = Field(30, ge=1, le=99)
     permission_keys: List[str] = Field(default_factory=list)
 
@@ -40,8 +55,8 @@ class RoleCreate(BaseModel):
 class RoleUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=2, max_length=120)
     description: Optional[str] = None
-    dashboard_archetype: Optional[str] = Field(None, pattern="^(admin|business_support|developer|client)$")
-    ticket_form_mode: Optional[str] = Field(None, pattern="^(admin|business_support|developer|client)$")
+    dashboard_archetype: Optional[str] = Field(None, pattern=one_of(ARCHETYPES))
+    ticket_form_mode: Optional[str] = Field(None, pattern=one_of(ARCHETYPES))
     hierarchy_rank: Optional[int] = Field(None, ge=1, le=99)
     permission_keys: Optional[List[str]] = None
     is_active: Optional[bool] = None
@@ -53,10 +68,10 @@ class UserCreate(BaseModel):
     email: EmailStr
     password: Optional[NewPassword] = None  # omitted = generate a one-time password
     role_id: uuid.UUID
-    seniority: str = Field("junior", pattern="^(lead|senior|junior|na)$")
+    seniority: str = Field("junior", pattern=one_of(SENIORITIES))
     reports_to_id: Optional[uuid.UUID] = None
     shift: str = Field("Standard", min_length=1, max_length=80)
-    availability: str = Field("available", pattern=AVAILABILITY_PATTERN)
+    availability: str = Field("available", pattern=one_of(AVAILABILITIES))
     backup_assignee_id: Optional[uuid.UUID] = None
 
 
@@ -64,10 +79,10 @@ class UserUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=2, max_length=120)
     username: Optional[str] = Field(None, min_length=3, max_length=64)
     role_id: Optional[uuid.UUID] = None
-    seniority: Optional[str] = Field(None, pattern="^(lead|senior|junior|na)$")
+    seniority: Optional[str] = Field(None, pattern=one_of(SENIORITIES))
     reports_to_id: Optional[uuid.UUID] = None
     shift: Optional[str] = Field(None, min_length=1, max_length=80)
-    availability: Optional[str] = Field(None, pattern=AVAILABILITY_PATTERN)
+    availability: Optional[str] = Field(None, pattern=one_of(AVAILABILITIES))
     backup_assignee_id: Optional[uuid.UUID] = None
     is_active: Optional[bool] = None
 
@@ -121,7 +136,7 @@ async def _assert_super_admin_remains(db: AsyncSession, target: User) -> None:
 
 class TeamCreate(BaseModel):
     name: str = Field(..., min_length=2, max_length=120)
-    team_type: str = Field("developer", pattern="^(developer|business_support|admin|qa|mixed)$")
+    team_type: str = Field("developer", pattern=one_of(TEAM_TYPES))
     description: Optional[str] = None
     lead_user_id: Optional[uuid.UUID] = None
     member_user_ids: List[uuid.UUID] = Field(default_factory=list)
@@ -129,7 +144,47 @@ class TeamCreate(BaseModel):
 
 class TeamMembersUpdate(BaseModel):
     member_user_ids: List[uuid.UUID]
-    lead_user_id: Optional[uuid.UUID] = None
+    lead_user_id: Optional[uuid.UUID] = None  # null removes the lead, leaving it out keeps it
+    name: Optional[str] = Field(None, min_length=2, max_length=120)
+    team_type: Optional[str] = Field(None, pattern=one_of(TEAM_TYPES))
+    description: Optional[str] = None
+
+
+def _may_manage(actor: User, rank: int, target: Optional[User] = None) -> bool:
+    try:
+        assert_hierarchy_authority(actor, rank, target)
+    except HTTPException:
+        return False
+    return True
+
+
+async def _assert_no_reporting_loop(db: AsyncSession, target: User, manager_id: uuid.UUID) -> None:
+    seen = {target.id}
+    current: Optional[uuid.UUID] = manager_id
+    while current:
+        if current in seen:
+            raise HTTPException(status_code=400, detail="This would make two people report to each other")
+        seen.add(current)
+        current = (await db.execute(select(User.reports_to_id).where(User.id == current))).scalar_one_or_none()
+
+
+@router.get("/options")
+async def list_options(_: User = Depends(get_session_user)):
+    """Fixed choices for forms, so the interface never keeps its own copy."""
+    return {
+        "archetypes": as_list(ARCHETYPES),
+        "seniorities": as_list(SENIORITIES),
+        "availabilities": as_list(AVAILABILITIES),
+        "team_types": as_list(TEAM_TYPES),
+        "project_statuses": as_list(PROJECT_STATUSES),
+        "ticket_sources": as_list(TICKET_SOURCES),
+        "space_types": as_list(SPACE_TYPES),
+        "severities": as_list(SEVERITIES),
+        "taxonomy_visibilities": as_list(TAXONOMY_VISIBILITIES),
+        "comment_visibilities": as_list(COMMENT_VISIBILITIES),
+        "shift_suggestions": [{"value": s, "label": s} for s in settings.SHIFT_SUGGESTIONS],
+        "version": settings.VERSION,
+    }
 
 
 @router.get("/permissions")
@@ -148,7 +203,7 @@ async def list_permissions(
 
 @router.get("/roles")
 async def list_roles(
-    _: User = Depends(require_staff),
+    actor: User = Depends(require_staff),
     db: AsyncSession = Depends(get_db),
 ):
     res = await db.execute(select(Role).order_by(Role.hierarchy_rank.desc(), Role.name.asc()))
@@ -165,6 +220,7 @@ async def list_roles(
                 "is_system_default": r.is_system_default,
                 "is_active": r.is_active,
                 "permissions": [p.key for p in r.permissions],
+                "can_manage": _may_manage(actor, r.hierarchy_rank),  # below the caller: may be assigned and edited
             }
             for r in res.scalars().all()
         ]
@@ -227,9 +283,9 @@ async def update_role(
         raise HTTPException(status_code=400, detail="Cannot deactivate Super Admin role")
     if role.slug == "super_admin" and actor.role.slug != "super_admin":
         raise HTTPException(status_code=403, detail="Only a Super Admin can edit the Super Admin role")
-    await _assert_role_editable(
-        db, actor, max(role.hierarchy_rank, payload.hierarchy_rank or 0), payload.permission_keys or []
-    )
+    # Permissions the role already has may stay, whoever edits it
+    added = set(payload.permission_keys or []) - {p.key for p in role.permissions}
+    await _assert_role_editable(db, actor, max(role.hierarchy_rank, payload.hierarchy_rank or 0), sorted(added))
 
     archetype = payload.dashboard_archetype or role.dashboard_archetype
     if (archetype == "client") != (role.dashboard_archetype == "client"):
@@ -242,7 +298,7 @@ async def update_role(
 
     if payload.name is not None:
         role.name = payload.name.strip()
-    if payload.description is not None:
+    if "description" in payload.model_fields_set:
         role.description = payload.description
     if payload.dashboard_archetype is not None and role.slug != "super_admin":
         role.dashboard_archetype = payload.dashboard_archetype
@@ -273,7 +329,7 @@ async def update_role(
 async def list_users(
     archetype: Optional[str] = Query(None),
     include_inactive: bool = Query(False),
-    _: User = Depends(require_staff),
+    actor: User = Depends(require_staff),
     db: AsyncSession = Depends(get_db),
 ):
     stmt = select(User).join(Role, User.role_id == Role.id)
@@ -319,6 +375,9 @@ async def list_users(
                 "backup_assignee_name": user_name_map.get(u.backup_assignee_id) if u.backup_assignee_id else None,
                 "active_tickets": counts.get(u.id, 0),
                 "is_active": u.is_active,
+                "pending_approval": u.pending_approval,
+                "two_factor_enabled": u.totp_enabled,
+                "can_manage": _may_manage(actor, u.role.hierarchy_rank, u),
                 "role": {
                     "id": str(u.role.id),
                     "slug": u.role.slug,
@@ -412,6 +471,34 @@ async def admin_reset_password(
     return {"status": "success", "temporary_password": temporary_password}
 
 
+@router.post("/users/{user_id}/reset-2fa")
+async def admin_reset_two_factor(
+    user_id: uuid.UUID,
+    actor: User = Depends(require_permission("user:manage")),
+    db: AsyncSession = Depends(get_db),
+):
+    """For users who lost both their phone and their recovery codes. Signs them out everywhere."""
+    target = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+    if target.id == actor.id:
+        raise HTTPException(status_code=400, detail="Turn off your own two-factor sign-in from your profile")
+    assert_hierarchy_authority(actor, target.role.hierarchy_rank, target)
+    if not target.totp_enabled:
+        raise HTTPException(status_code=400, detail="Two-factor sign-in is not on for this user")
+    two_factor.clear(target)
+    target.token_version += 1
+    await record_two_factor_change(
+        db,
+        actor=actor,
+        user=target,
+        action="user.two_factor_reset_by_admin",
+        summary="Two-factor sign-in was reset by an administrator",
+    )
+    await db.commit()
+    return {"status": "success"}
+
+
 @router.patch("/users/{user_id}")
 async def update_user(
     user_id: uuid.UUID,
@@ -460,18 +547,26 @@ async def update_user(
         target.role_id = new_role.id
     if payload.seniority is not None:
         target.seniority = payload.seniority
-    if payload.reports_to_id is not None:
-        target.reports_to_id = None if payload.reports_to_id == target.id else payload.reports_to_id
+    if "reports_to_id" in payload.model_fields_set and payload.reports_to_id != target.reports_to_id:
+        if payload.reports_to_id == target.id:
+            raise HTTPException(status_code=400, detail="A user cannot report to themselves")
+        if payload.reports_to_id:
+            await _assert_no_reporting_loop(db, target, payload.reports_to_id)
+        target.reports_to_id = payload.reports_to_id
     if payload.shift is not None:
         target.shift = payload.shift
     if payload.availability is not None:
         target.availability = payload.availability
-    if payload.backup_assignee_id is not None:
+    if "backup_assignee_id" in payload.model_fields_set:
+        if payload.backup_assignee_id == target.id:
+            raise HTTPException(status_code=400, detail="A user cannot be their own backup")
         target.backup_assignee_id = payload.backup_assignee_id
     if payload.is_active is not None:
         if payload.is_active is False and target.role.slug == "super_admin":
             await _assert_super_admin_remains(db, target)
         target.is_active = payload.is_active
+        if payload.is_active:
+            target.pending_approval = False
 
     await record_audit(
         db,
@@ -580,7 +675,16 @@ async def replace_team_members(
         unchanged=[team.lead_user_id, *(m.user_id for m in team.memberships)],
     )
 
-    if payload.lead_user_id is not None:
+    if payload.name is not None and payload.name.strip() != team.name:
+        dup = await db.execute(select(Team.id).where(Team.name == payload.name.strip(), Team.id != team.id))
+        if dup.scalar_one_or_none():
+            raise HTTPException(status_code=400, detail="Team name already exists")
+        team.name = payload.name.strip()
+    if payload.team_type is not None:
+        team.team_type = payload.team_type
+    if "description" in payload.model_fields_set:
+        team.description = payload.description
+    if "lead_user_id" in payload.model_fields_set:
         team.lead_user_id = payload.lead_user_id
 
     team.memberships.clear()
@@ -604,7 +708,31 @@ async def replace_team_members(
         action="team.members_updated",
         entity_type="team",
         entity_id=str(team.id),
-        what_changed=f"Updated roster for team '{team.name}' ({len(member_ids)} members)",
+        what_changed=f"Updated team '{team.name}' ({len(member_ids)} members)",
     )
+    await db.commit()
+    return {"status": "success"}
+
+
+@router.delete("/teams/{team_id}")
+async def delete_team(
+    team_id: uuid.UUID,
+    actor: User = Depends(require_permission("team:manage")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Members lose the project access they had through this team. Tickets stay, without a team."""
+    team = (await db.execute(select(Team).where(Team.id == team_id))).scalar_one_or_none()
+    if not team:
+        raise HTTPException(status_code=404, detail="Team not found")
+    await record_audit(
+        db,
+        actor=actor,
+        action="team.deleted",
+        entity_type="team",
+        entity_id=str(team.id),
+        what_changed=f"Deleted team '{team.name}'",
+        details={"member_ids": [str(m.user_id) for m in team.memberships]},
+    )
+    await db.execute(delete(Team).where(Team.id == team.id))
     await db.commit()
     return {"status": "success"}

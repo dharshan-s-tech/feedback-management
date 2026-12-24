@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { apiFetch, UserProfile } from '../lib/api';
 
 export interface ProfileUpdatePayload {
@@ -18,11 +19,15 @@ export interface ProfileUpdatePayload {
   notify_on_status_change?: boolean;
 }
 
+type LoginResult = { user: UserProfile; challengeToken?: undefined } | { user?: undefined; challengeToken: string };
+
 interface AuthContextValue {
   user: UserProfile | null;
   loading: boolean;
   theme: 'dark' | 'light';
-  login: (identifier: string, password: string) => Promise<UserProfile>;
+  /** Resolves with the user, or with a token when the server also wants a two-factor code. */
+  login: (identifier: string, password: string) => Promise<LoginResult>;
+  confirmLogin: (challengeToken: string, code: string) => Promise<UserProfile>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
   toggleTheme: () => Promise<void>;
@@ -34,6 +39,7 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const queryClient = useQueryClient();
   const [user, setUser] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
@@ -64,21 +70,35 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     refreshUser();
   }, []);
 
-  const login = async (identifier: string, password: string): Promise<UserProfile> => {
-    const res = await apiFetch<{ user: UserProfile }>('/auth/login', {
+  const applyUser = (next: UserProfile) => {
+    setUser(next);
+    const preferred = next.preferences?.theme;
+    if (preferred === 'dark' || preferred === 'light') setTheme(preferred);
+    return next;
+  };
+
+  const login = async (identifier: string, password: string): Promise<LoginResult> => {
+    const res = await apiFetch<{ user?: UserProfile; challenge_token?: string }>('/auth/login', {
       method: 'POST',
       body: JSON.stringify({ identifier, password }),
     });
-    setUser(res.user);
-    if (res.user.preferences?.theme === 'dark' || res.user.preferences?.theme === 'light') {
-      setTheme(res.user.preferences.theme);
-    }
-    return res.user;
+    if (res.user) queryClient.clear(); // nothing loaded for a previous user may stay on screen
+    return res.user ? { user: applyUser(res.user) } : { challengeToken: res.challenge_token ?? '' };
+  };
+
+  const confirmLogin = async (challengeToken: string, code: string) => {
+    const res = await apiFetch<{ user: UserProfile }>('/auth/login/2fa', {
+      method: 'POST',
+      body: JSON.stringify({ challenge_token: challengeToken, code }),
+    });
+    queryClient.clear();
+    return applyUser(res.user);
   };
 
   const logout = async () => {
     await apiFetch('/auth/logout', { method: 'POST' }).catch(() => {});
     setUser(null);
+    queryClient.clear();
   };
 
   const toggleTheme = async () => {
@@ -105,17 +125,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       method: 'PATCH',
       body: JSON.stringify(payload),
     });
-    setUser(res.user);
-    if (res.user.preferences?.theme === 'dark' || res.user.preferences?.theme === 'light') {
-      setTheme(res.user.preferences.theme);
-    }
+    applyUser(res.user);
     return { ...res.user, email_pending: res.email_pending };
   };
 
   const hasPermission = (key: string) => {
     if (!user) return false;
-    if (user.role.slug === 'super_admin') return true;
-    return user.permissions.includes(key);
+    return user.has_all_permissions || user.permissions.includes(key);
   };
 
   return (
@@ -125,6 +141,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         loading,
         theme,
         login,
+        confirmLogin,
         logout,
         refreshUser,
         toggleTheme,

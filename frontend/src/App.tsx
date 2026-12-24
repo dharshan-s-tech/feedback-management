@@ -5,7 +5,7 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { AppShell } from './components/AppShell';
 import { DynamicTicketModal } from './components/DynamicTicketModal';
 import { TicketDetailDrawer } from './components/TicketDetailDrawer';
-import { LoginPage, defaultRouteForArchetype } from './pages/LoginPage';
+import { LoginPage } from './pages/LoginPage';
 import { AdminConsolePage } from './pages/AdminConsolePage';
 import { BusinessSupportHubPage } from './pages/BusinessSupportHubPage';
 import { ClientPortalPage, DeveloperWorkspacePage } from './pages/RoleHomePages';
@@ -13,9 +13,10 @@ import { FeedbackWorkspacePage } from './pages/FeedbackWorkspacePage';
 import { PeopleAndTeamsPage } from './pages/PeopleAndTeamsPage';
 import { SettingsAndLogsPage } from './pages/SettingsAndLogsPage';
 import { ProfilePage } from './pages/ProfilePage';
+import { TwoFactorSetupPage } from './components/TwoFactorPanel';
 import { ResetPasswordPage } from './pages/ResetPasswordPage';
 import { VerifyEmailPage } from './pages/VerifyEmailPage';
-import { PAGE_PERMISSIONS } from './lib/access';
+import { landingRoute, PAGE_PERMISSIONS } from './lib/access';
 import { ApiError, apiFetch, TicketRow } from './lib/api';
 
 const queryClient = new QueryClient({
@@ -54,6 +55,15 @@ const TicketLink: React.FC<{ onOpen: (id: string) => void; onMissing: () => void
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ticketNumber]);
   return null;
+};
+
+const NoAccess: React.FC<{ to: string; onRedirect: () => void }> = ({ to, onRedirect }) => {
+  useEffect(() => {
+    onRedirect();
+    // Only once, when the redirect happens
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return <Navigate to={to} replace />;
 };
 
 const AuthenticatedApp: React.FC = () => {
@@ -104,7 +114,9 @@ const AuthenticatedApp: React.FC = () => {
     );
   }
 
-  const homeRoute = defaultRouteForArchetype(user.role.dashboard_archetype);
+  if (user.two_factor.setup_required) return <TwoFactorSetupPage />;
+
+  const homeRoute = landingRoute(user.role.dashboard_archetype);
   const archetype = user.role.dashboard_archetype;
 
   const guard = (
@@ -115,13 +127,13 @@ const AuthenticatedApp: React.FC = () => {
     allowed.includes(archetype) || (archetype !== 'client' && permissions.some(hasPermission)) ? (
       element
     ) : (
-      <Navigate to={homeRoute} replace />
+      <NoAccess to={homeRoute} onRedirect={() => showToast('Your account has no access to that page', true)} />
     );
 
   return (
     <AppShell onRaiseTicket={() => setRaiseModalProjectId(null)}>
       <Routes>
-        <Route path="/login" element={<Navigate to={location.state?.from || homeRoute} replace />} />
+        <Route path="/login" element={<Navigate to={landingRoute(archetype, location.state?.from)} replace />} />
         <Route path="/admin" element={guard(['admin'], <AdminConsolePage />, PAGE_PERMISSIONS.admin)} />
         <Route path="/support" element={guard(['admin', 'business_support'], <BusinessSupportHubPage />)} />
         <Route path="/dev" element={guard(['developer'], <DeveloperWorkspacePage onSelectTicket={(id) => setSelectedTicketId(id)} />)} />

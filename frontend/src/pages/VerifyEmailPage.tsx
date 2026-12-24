@@ -22,7 +22,7 @@ export const VerifyEmailPage: React.FC = () => {
       setMessage(
         res.pending_approval
           ? 'Email confirmed. An administrator must approve your account before you can sign in.'
-          : 'Email confirmed. You can sign in now.'
+          : 'Email confirmed. Please sign in with this address.'
       );
       await refreshUser();
     });

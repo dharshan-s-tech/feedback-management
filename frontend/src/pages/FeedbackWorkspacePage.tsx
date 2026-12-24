@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   BarChart3,
@@ -15,18 +15,23 @@ import {
 import { Bar, BarChart, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { apiFetch, ProjectItem, TicketRow, WorkflowStatusItem } from '../lib/api';
 import { useSearchParams } from 'react-router-dom';
-import { DownloadButton, FormError, TableNote } from '../components/Feedback';
+import { DownloadButton, FormError, QueryCard, TableNote } from '../components/Feedback';
+import { Field } from '../components/Modal';
+import { Pager } from '../components/ListControls';
+import { useOptions } from '../lib/options';
+import { personLabel, UserRow } from '../lib/people';
+import { refreshTicketData } from '../lib/refresh';
+import { useDebounced } from '../lib/useDebounced';
 import { useSubmit } from '../lib/useSubmit';
 import { useAuth } from '../context/AuthContext';
 import { useSlideReveal, useStaggerEntrance } from '../lib/motion';
 
 interface FeedbackWorkspacePageProps {
   onSelectTicket: (id: string) => void;
-  defaultOnlyMine?: boolean;
 }
 
 const ALL_COLUMNS = [
-  { key: 'serial', label: 'ID / Sl No' },
+  { key: 'serial', label: 'ID' },
   { key: 'project', label: 'Project' },
   { key: 'module', label: 'Module' },
   { key: 'category', label: 'Category' },
@@ -38,29 +43,46 @@ const ALL_COLUMNS = [
   { key: 'deadline', label: 'Deadline' },
   { key: 'owner', label: 'Action Owner & To/CC' },
 ];
+const STAFF_COLUMNS = ['owner', 'raised_by'];
 
 const CHART_COLORS = ['#8B5A2B', '#B88655', '#587D44', '#C04A2F', '#A37B56', '#6E451F'];
 
+const NO_FILTERS = {
+  project_id: '',
+  space_type: '',
+  module_id: '',
+  severity: '',
+  status_id: '',
+  source: '',
+  raised_by: '',
+  date_from: '',
+  date_to: '',
+  search: '',
+  only_mine: '',
+};
+
 export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
   onSelectTicket,
-  defaultOnlyMine = false,
 }) => {
-  const { user } = useAuth();
+  const { user, hasPermission } = useAuth();
+  const { choices, labelOf } = useOptions();
   const queryClient = useQueryClient();
   const isClient = user?.role.dashboard_archetype === 'client';
 
+  const canBulkEdit = !isClient && ['ticket:triage', 'ticket:update_dev_status', 'ticket:assign'].some(hasPermission);
+  const canWriteNotes = hasPermission('meeting:manage');
+  const canUseNotes = !isClient;
+  const canSelect = canBulkEdit || canWriteNotes;
+
   const [searchParams] = useSearchParams();
-  const [projectId, setProjectId] = useState(searchParams.get('project_id') || '');
-  const [spaceType, setSpaceType] = useState('');
-  const [moduleId, setModuleId] = useState('');
-  const [severity, setSeverity] = useState('');
-  const [statusId, setStatusId] = useState('');
-  const [source, setSource] = useState('');
-  const [raisedBy, setRaisedBy] = useState('');
-  const [dateFrom, setDateFrom] = useState('');
-  const [dateTo, setDateTo] = useState('');
-  const [search, setSearch] = useState('');
-  const [onlyMine, setOnlyMine] = useState(defaultOnlyMine);
+  const [filters, setFilters] = useState({ ...NO_FILTERS, project_id: searchParams.get('project_id') || '' });
+  const { project_id: projectId } = filters;
+  // A new filter starts at the first page, otherwise the list can look empty
+  const changeFilters = (patch: Partial<typeof filters>) => {
+    setFilters((prev) => ({ ...prev, ...patch }));
+    setPage(1);
+  };
+  const settled = useDebounced(filters);
   const [sortBy, setSortBy] = useState<string>('serial_no');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [page, setPage] = useState(1);
@@ -78,20 +100,16 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
   const meeting = useSubmit();
 
   // Meeting note form
+  const [mnProjectId, setMnProjectId] = useState('');
   const [mnTitle, setMnTitle] = useState('');
   const [mnAttendees, setMnAttendees] = useState('');
   const [mnSummary, setMnSummary] = useState('');
 
-  const defaultCols = useMemo(
-    () =>
-      isClient
-        ? ['serial', 'project', 'module', 'category', 'date', 'severity', 'description', 'status']
-        : ALL_COLUMNS.map((c) => c.key),
-    [isClient]
+  const columns = ALL_COLUMNS.filter((c) => !isClient || !STAFF_COLUMNS.includes(c.key));
+  const [chosenCols, setChosenCols] = useState<string[]>(
+    user?.preferences?.column_filters?.feedback || columns.map((c) => c.key).filter((key) => !isClient || key !== 'deadline')
   );
-  const [visibleCols, setVisibleCols] = useState<string[]>(
-    user?.preferences?.column_filters?.feedback || defaultCols
-  );
+  const visibleCols = columns.map((c) => c.key).filter((key) => chosenCols.includes(key));
 
   const bulkBarRef = useSlideReveal(selectedIds.length > 0);
   const headerRef = useStaggerEntrance('.fb-anim', []);
@@ -117,31 +135,19 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
   const modules = modulesRes?.data || [];
 
   const { data: usersRes } = useQuery({
-    queryKey: ['rbac-users'],
-    queryFn: () => apiFetch<{ data: Array<{ id: string; name: string; role: { name: string } }> }>('/rbac/users'),
-    enabled: !isClient,
+    queryKey: ['rbac-users', 'active'],
+    queryFn: () => apiFetch<{ data: UserRow[] }>('/rbac/users'),
+    enabled: canBulkEdit,
   });
-  const staffUsers = (usersRes?.data || []).filter((u) => u.role.name !== 'Client');
+  const staffUsers = (usersRes?.data || []).filter((u) => u.role.dashboard_archetype !== 'client');
 
-  const queryString = useMemo(() => {
-    const p = new URLSearchParams();
-    if (projectId) p.set('project_id', projectId);
-    if (spaceType) p.set('space_type', spaceType);
-    if (moduleId) p.set('module_id', moduleId);
-    if (severity) p.set('severity', severity);
-    if (statusId) p.set('status_id', statusId);
-    if (source) p.set('source', source);
-    if (raisedBy) p.set('raised_by', raisedBy);
-    if (dateFrom) p.set('date_from', dateFrom);
-    if (dateTo) p.set('date_to', dateTo);
-    if (search) p.set('search', search);
-    if (onlyMine) p.set('only_mine', 'true');
-    p.set('sort_by', sortBy);
-    p.set('sort_dir', sortDir);
-    p.set('page', String(page));
-    p.set('page_size', String(pageSize));
-    return p.toString();
-  }, [projectId, spaceType, moduleId, severity, statusId, source, raisedBy, dateFrom, dateTo, search, onlyMine, sortBy, sortDir, page, pageSize]);
+  const queryString = new URLSearchParams([
+    ...Object.entries(settled).filter(([, value]) => value),
+    ['sort_by', sortBy],
+    ['sort_dir', sortDir],
+    ['page', String(page)],
+    ['page_size', String(pageSize)],
+  ]).toString();
 
   const ticketsQuery = useQuery({
     queryKey: ['tickets', queryString],
@@ -152,7 +158,7 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
   const total = ticketsRes?.total || 0;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
-  const { data: chartsRes } = useQuery({
+  const chartsQuery = useQuery({
     queryKey: ['survey-charts', queryString],
     queryFn: () =>
       apiFetch<{
@@ -164,8 +170,10 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
     enabled: showCharts,
   });
 
-  const meetingProjectId = projectId || projects[0]?.id;
-  const { data: meetingsRes, refetch: refetchMeetings, error: meetingsError } = useQuery({
+  const chartsRes = chartsQuery.data;
+
+  const meetingProjectId = mnProjectId;
+  const meetingsQuery = useQuery({
     queryKey: ['meeting-notes', meetingProjectId],
     queryFn: () =>
       apiFetch<{ data: Array<{ id: string; title: string; meeting_date: string; summary: string; attendees: string[] }> }>(
@@ -176,7 +184,7 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
 
   const toggleCol = async (key: string) => {
     const next = visibleCols.includes(key) ? visibleCols.filter((c) => c !== key) : [...visibleCols, key];
-    setVisibleCols(next);
+    setChosenCols(next);
     await apiFetch('/auth/preferences', {
       method: 'PATCH',
       body: JSON.stringify({ column_filters: { feedback: next } }),
@@ -184,19 +192,9 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
   };
 
   const clearFilters = () => {
-    setProjectId('');
-    setSpaceType('');
-    setModuleId('');
-    setSeverity('');
-    setStatusId('');
-    setSource('');
-    setRaisedBy('');
-    setDateFrom('');
-    setDateTo('');
-    setSearch('');
+    changeFilters(NO_FILTERS);
     setSortBy('serial_no');
     setSortDir('desc');
-    setPage(1);
   };
 
   const toggleSort = (field: string) => {
@@ -261,7 +259,7 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
       setBulkOwnerId('');
       setBulkStatusId('');
       setBulkDeadline('');
-      await queryClient.invalidateQueries({ queryKey: ['tickets'] });
+      await refreshTicketData(queryClient);
     });
   };
 
@@ -281,7 +279,8 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
       setMnTitle('');
       setMnAttendees('');
       setMnSummary('');
-      await refetchMeetings();
+      setSelectedIds([]);
+      await refreshTicketData(queryClient);
     });
   };
 
@@ -291,23 +290,25 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
       <div className="fb-anim" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', marginBottom: '18px', flexWrap: 'wrap', gap: '12px' }}>
         <div>
           <h1 style={{ fontSize: '23px', fontWeight: 700 }}>
-            {isClient ? 'Feedback List (SPOC)' : 'Feedback List & Manage Triage'}
+            {isClient ? 'My Feedback' : 'Tickets'}
           </h1>
           <p style={{ fontSize: '13px', color: 'var(--text-subtle)' }}>
             {isClient
-              ? 'Track observations across your assigned external projects. Survey charts use active filters.'
-              : 'Filter observations, update action owners/statuses/deadlines, link meeting notes, and export Excel.'}
+              ? 'Everything you reported, with its current status.'
+              : 'Filter tickets, update owners, statuses and deadlines, link meeting notes, and export to Excel.'}
           </p>
         </div>
 
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', position: 'relative' }}>
-          <button type="button" onClick={() => setShowCharts((s) => !s)} className="btn-primary">
-            <BarChart3 size={14} />
-            <span>{showCharts ? 'Hide Survey Charts' : 'Survey Charts'}</span>
-          </button>
+          {hasPermission('survey:view') && (
+            <button type="button" onClick={() => setShowCharts((s) => !s)} className="btn-primary">
+              <BarChart3 size={14} />
+              <span>{showCharts ? 'Hide Charts' : 'Charts'}</span>
+            </button>
+          )}
 
-          {!isClient && (
-            <button type="button" onClick={() => { meeting.setError(''); setShowMeetingModal(true); }} className="btn-secondary">
+          {canUseNotes && (
+            <button type="button" onClick={() => { meeting.setError(''); setMnProjectId(projectId); setShowMeetingModal(true); }} className="btn-secondary">
               <Calendar size={14} />
               <span>Meeting Notes</span>
             </button>
@@ -319,7 +320,7 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
             className="btn-secondary"
           >
             <Columns3 size={14} />
-            <span>Column filter ({visibleCols.length}/{ALL_COLUMNS.length})</span>
+            <span>Columns ({visibleCols.length}/{columns.length})</span>
           </button>
 
           {showColumnsMenu && (
@@ -328,7 +329,7 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
               style={{
                 position: 'absolute',
                 top: '42px',
-                right: '130px',
+                right: 0,
                 zIndex: 60,
                 width: '230px',
                 padding: '12px',
@@ -337,7 +338,7 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
                 gap: '6px',
               }}
             >
-              {ALL_COLUMNS.filter((c) => !(isClient && (c.key === 'owner' || c.key === 'raised_by'))).map((col) => (
+              {columns.map((col) => (
                 <label key={col.key} style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', cursor: 'pointer' }}>
                   <input
                     type="checkbox"
@@ -350,16 +351,19 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
             </div>
           )}
 
-          <DownloadButton path={`/tickets/export.xlsx?${queryString}`} fileName="opsdesk-tickets.xlsx" label="Export Excel" />
+          {hasPermission('export:excel') && (
+            <DownloadButton path={`/tickets/export.xlsx?${queryString}`} fileName="opsdesk-tickets.xlsx" label="Export Excel" />
+          )}
         </div>
       </div>
 
       {/* Live Survey Charts Panel */}
+      {showCharts && !chartsRes && <QueryCard query={chartsQuery} />}
       {showCharts && chartsRes && (
         <div className="ops-card fb-anim" style={{ marginBottom: '18px', display: 'grid', gridTemplateColumns: '1.2fr 1fr 1fr', gap: '18px' }}>
           <div>
             <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '10px' }}>
-              By Project Module ({chartsRes.total} entries)
+              By Module ({chartsRes.total} entries)
             </div>
             <div style={{ width: '100%', height: '200px' }}>
               <ResponsiveContainer>
@@ -378,7 +382,7 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
             <div style={{ width: '100%', height: '200px' }}>
               <ResponsiveContainer>
                 <PieChart>
-                  <Pie data={chartsRes.by_severity} dataKey="count" nameKey="name" outerRadius={72} label>
+                  <Pie data={chartsRes.by_severity.map((row) => ({ ...row, name: labelOf('severities', row.name) }))} dataKey="count" nameKey="name" outerRadius={72} label>
                     {chartsRes.by_severity.map((_, idx) => (
                       <Cell key={idx} fill={CHART_COLORS[idx % CHART_COLORS.length]} />
                     ))}
@@ -411,37 +415,35 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
           <div style={{ position: 'relative' }}>
             <Search size={14} color="#94a3b8" style={{ position: 'absolute', left: '10px', top: '10px' }} />
             <input
-              type="text"
-              value={search}
-              onChange={(e) => { setSearch(e.target.value); setPage(1); }}
-              placeholder="Search observations, ticket #, raised by..."
+              type="search"
+              aria-label="Search tickets"
+              value={filters.search}
+              onChange={(e) => changeFilters({ search: e.target.value })}
+              placeholder={isClient ? 'Search your feedback' : 'Search text, ticket # or person'}
               style={{ width: '100%', height: '34px', paddingLeft: '32px', paddingRight: '10px', fontSize: '12.5px' }}
             />
           </div>
 
-          <select value={projectId} onChange={(e) => { setProjectId(e.target.value); setModuleId(''); setPage(1); }} style={{ height: '34px', padding: '0 8px', fontSize: '12.5px' }}>
-            <option value="">All accessible projects</option>
+          <select aria-label="Project" value={projectId} onChange={(e) => changeFilters({ project_id: e.target.value, module_id: '', status_id: '' })} style={{ height: '34px', padding: '0 8px', fontSize: '12.5px' }}>
+            <option value="">All projects</option>
             {projects.map((p) => (
-              <option key={p.id} value={p.id}>[{p.space_type.toUpperCase()}] {p.name}</option>
+              <option key={p.id} value={p.id}>{isClient ? '' : `[${p.space_type.toUpperCase()}] `}{p.name} ({p.code})</option>
             ))}
           </select>
 
-          <select value={moduleId} onChange={(e) => { setModuleId(e.target.value); setPage(1); }} disabled={!projectId} style={{ height: '34px', padding: '0 8px', fontSize: '12.5px' }}>
-            <option value="">{projectId ? 'All project modules' : 'Pick project for modules'}</option>
+          <select aria-label="Module" value={filters.module_id} onChange={(e) => changeFilters({ module_id: e.target.value })} disabled={!projectId} style={{ height: '34px', padding: '0 8px', fontSize: '12.5px' }}>
+            <option value="">{projectId ? 'All modules' : 'Choose a project first'}</option>
             {modules.map((m) => (
               <option key={m.id} value={m.id}>{m.name}</option>
             ))}
           </select>
 
-          <select value={severity} onChange={(e) => { setSeverity(e.target.value); setPage(1); }} style={{ height: '34px', padding: '0 8px', fontSize: '12.5px' }}>
+          <select aria-label="Severity" value={filters.severity} onChange={(e) => changeFilters({ severity: e.target.value })} style={{ height: '34px', padding: '0 8px', fontSize: '12.5px' }}>
             <option value="">All severities</option>
-            <option value="critical">Critical</option>
-            <option value="high">High</option>
-            <option value="medium">Medium</option>
-            <option value="low">Low</option>
+            {choices('severities').map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
           </select>
 
-          <select value={statusId} onChange={(e) => { setStatusId(e.target.value); setPage(1); }} style={{ height: '34px', padding: '0 8px', fontSize: '12.5px' }}>
+          <select aria-label="Status" value={filters.status_id} onChange={(e) => changeFilters({ status_id: e.target.value })} style={{ height: '34px', padding: '0 8px', fontSize: '12.5px' }}>
             <option value="">All statuses</option>
             {statuses.map((s) => (
               <option key={s.id} value={s.id}>{isClient ? s.client_label : s.name}</option>
@@ -452,36 +454,33 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', fontSize: '12px' }}>
           {!isClient && (
             <>
-              <select value={spaceType} onChange={(e) => setSpaceType(e.target.value)} style={{ height: '32px', padding: '0 8px' }}>
+              <select aria-label="Space" value={filters.space_type} onChange={(e) => changeFilters({ space_type: e.target.value })} style={{ height: '32px', padding: '0 8px' }}>
                 <option value="">All spaces</option>
-                <option value="internal">Internal</option>
-                <option value="external">External</option>
+                {choices('space_types').map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
               </select>
-              <select value={source} onChange={(e) => setSource(e.target.value)} style={{ height: '32px', padding: '0 8px' }}>
+              <select aria-label="Source" value={filters.source} onChange={(e) => changeFilters({ source: e.target.value })} style={{ height: '32px', padding: '0 8px' }}>
                 <option value="">All sources</option>
-                <option value="client_portal">Client Portal</option>
-                <option value="business_support_portal">Business Support</option>
-                <option value="developer_portal">Developer Portal</option>
-                <option value="email">Inbound Email</option>
+                {choices('ticket_sources').map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
               </select>
               <input
                 type="text"
-                value={raisedBy}
-                onChange={(e) => setRaisedBy(e.target.value)}
+                aria-label="Raised by"
+                value={filters.raised_by}
+                onChange={(e) => changeFilters({ raised_by: e.target.value })}
                 placeholder="Raised by..."
                 style={{ height: '32px', padding: '0 10px', width: '140px' }}
               />
             </>
           )}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
             <span style={{ color: 'var(--text-subtle)' }}>From</span>
-            <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} style={{ height: '32px', padding: '0 8px' }} />
+            <input type="date" aria-label="From" value={filters.date_from} onChange={(e) => changeFilters({ date_from: e.target.value })} style={{ height: '32px', padding: '0 8px' }} />
             <span style={{ color: 'var(--text-subtle)' }}>To</span>
-            <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} style={{ height: '32px', padding: '0 8px' }} />
+            <input type="date" aria-label="To" value={filters.date_to} onChange={(e) => changeFilters({ date_to: e.target.value })} style={{ height: '32px', padding: '0 8px' }} />
           </div>
 
           <label style={{ display: 'flex', alignItems: 'center', gap: '5px', cursor: 'pointer' }}>
-            <input type="checkbox" checked={onlyMine} onChange={(e) => setOnlyMine(e.target.checked)} />
+            <input type="checkbox" checked={Boolean(filters.only_mine)} onChange={(e) => changeFilters({ only_mine: e.target.checked ? 'true' : '' })} />
             <span>Only mine</span>
           </label>
 
@@ -490,13 +489,10 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
           </button>
 
           <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--text-subtle)' }}>
-            <span>Showing {tickets.length} of {total}</span>
-            <select value={pageSize} onChange={(e) => { setPageSize(Number(e.target.value)); setPage(1); }} style={{ height: '30px', padding: '0 6px' }}>
+            <select aria-label="Rows per page" value={pageSize} onChange={(e) => { setPageSize(Number(e.target.value)); setPage(1); }} style={{ height: '30px', padding: '0 6px' }}>
               {[5, 10, 25, 50].map((n) => <option key={n} value={n}>{n} rows</option>)}
             </select>
-            <button type="button" className="btn-secondary" disabled={page <= 1} onClick={() => setPage((p) => p - 1)} style={{ padding: '4px 8px' }}>Prev</button>
-            <span>{page}/{totalPages}</span>
-            <button type="button" className="btn-secondary" disabled={page >= totalPages} onClick={() => setPage((p) => p + 1)} style={{ padding: '4px 8px' }}>Next</button>
+            <Pager page={page} pages={totalPages} total={total} onPage={setPage} />
           </div>
         </div>
       </div>
@@ -506,10 +502,11 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
         <table className="ops-table">
           <thead>
             <tr>
-              {!isClient && (
+              {canSelect && (
                 <th style={{ width: '36px' }}>
                   <input
                     type="checkbox"
+                    aria-label="Select all"
                     checked={tickets.length > 0 && tickets.every((t) => selectedIds.includes(t.id))}
                     onChange={() =>
                       setSelectedIds((prev) =>
@@ -519,29 +516,30 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
                   />
                 </th>
               )}
-              {visibleCols.includes('serial') && renderSortHeader('ID / Sl No', 'serial_no')}
+              {visibleCols.includes('serial') && renderSortHeader('ID', 'serial_no')}
               {visibleCols.includes('project') && renderSortHeader('Project', 'project')}
               {visibleCols.includes('module') && renderSortHeader('Module', 'module')}
               {visibleCols.includes('category') && renderSortHeader('Category', 'category')}
               {visibleCols.includes('date') && renderSortHeader('Date', 'created_at')}
               {visibleCols.includes('severity') && renderSortHeader('Severity', 'severity')}
-              {visibleCols.includes('raised_by') && !isClient && renderSortHeader('Raised By', 'raised_by')}
-              {visibleCols.includes('description') && renderSortHeader('Observation / Description', 'subject', '280px')}
+              {visibleCols.includes('raised_by') && renderSortHeader('Raised By', 'raised_by')}
+              {visibleCols.includes('description') && renderSortHeader('Description', 'subject', '280px')}
               {visibleCols.includes('status') && renderSortHeader('Status', 'status')}
               {visibleCols.includes('deadline') && renderSortHeader('Deadline', 'deadline_date')}
-              {visibleCols.includes('owner') && !isClient && <th>Action Owner & Routing</th>}
+              {visibleCols.includes('owner') && <th>Action Owner & Routing</th>}
             </tr>
           </thead>
           <tbody>
             {tickets.length === 0 ? (
-              <TableNote colSpan={12} query={ticketsQuery} isEmpty empty="No matching tickets found." />
+              <TableNote colSpan={visibleCols.length + (canSelect ? 1 : 0)} query={ticketsQuery} isEmpty empty="No matching tickets found." />
             ) : (
               tickets.map((t) => (
                 <tr key={t.id} className="clickable" onClick={() => onSelectTicket(t.id)}>
-                  {!isClient && (
+                  {canSelect && (
                     <td onClick={(e) => e.stopPropagation()}>
                       <input
                         type="checkbox"
+                        aria-label={`Select ${t.ticket_number}`}
                         checked={selectedIds.includes(t.id)}
                         onChange={() =>
                           setSelectedIds((prev) => (prev.includes(t.id) ? prev.filter((x) => x !== t.id) : [...prev, t.id]))
@@ -551,14 +549,14 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
                   )}
                   {visibleCols.includes('serial') && (
                     <td>
-                      <div className="font-mono" style={{ fontWeight: 700, color: 'var(--primary)' }}>{t.serial_no}</div>
+                      {!isClient && <div className="font-mono" style={{ fontWeight: 700, color: 'var(--primary)' }}>{t.serial_no}</div>}
                       <div className="font-mono" style={{ fontSize: '11px', color: 'var(--text-subtle)' }}>{t.ticket_number}</div>
                     </td>
                   )}
                   {visibleCols.includes('project') && (
                     <td>
                       <div style={{ fontWeight: 600 }}>{t.project.name}</div>
-                      <div style={{ fontSize: '11px', color: 'var(--text-subtle)', textTransform: 'uppercase' }}>{t.project.space_type}</div>
+                      {!isClient && <div style={{ fontSize: '11px', color: 'var(--text-subtle)', textTransform: 'uppercase' }}>{t.project.space_type}</div>}
                     </td>
                   )}
                   {visibleCols.includes('module') && <td>{t.module?.name || '—'}</td>}
@@ -569,9 +567,9 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
                     </td>
                   )}
                   {visibleCols.includes('severity') && (
-                    <td><span className={`badge badge-${t.severity}`}><span className="badge-dot" />{t.severity}</span></td>
+                    <td><span className={`badge badge-${t.severity}`}><span className="badge-dot" />{labelOf('severities', t.severity)}</span></td>
                   )}
-                  {visibleCols.includes('raised_by') && !isClient && <td>{t.raised_by_name}</td>}
+                  {visibleCols.includes('raised_by') && <td>{t.raised_by_name}</td>}
                   {visibleCols.includes('description') && (
                     <td>
                       <div style={{ fontWeight: 600, marginBottom: '2px' }}>{t.subject}</div>
@@ -596,7 +594,7 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
                   {visibleCols.includes('deadline') && (
                     <td style={{ fontSize: '12px', whiteSpace: 'nowrap' }}>{t.deadline_date || '—'}</td>
                   )}
-                  {visibleCols.includes('owner') && !isClient && (
+                  {visibleCols.includes('owner') && (
                     <td>
                       <div style={{ fontWeight: 600 }}>{t.action_owner?.name || 'Unassigned'}</div>
                       {t.routing_preview && (
@@ -617,16 +615,14 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
       </div>
 
       {/* Sticky Bulk Action Bar (GSAP Slide Reveal) */}
-      {selectedIds.length > 0 && !isClient && (
+      {selectedIds.length > 0 && canSelect && (
         <div
           ref={bulkBarRef}
-          className="ops-card"
+          className="ops-card bulk-bar"
           style={{
             position: 'fixed',
             bottom: '20px',
             // Centred with margins: the slide-in animation overwrites any CSS transform
-            left: '20px',
-            right: '20px',
             width: 'fit-content',
             margin: '0 auto',
             flexWrap: 'wrap',
@@ -642,16 +638,20 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
             <CheckSquare size={15} color="var(--primary)" /> {selectedIds.length} selected
           </span>
           <FormError message={bulk.error} />
-          <select value={bulkOwnerId} onChange={(e) => setBulkOwnerId(e.target.value)} style={{ height: '32px', padding: '0 8px', fontSize: '12px' }}>
+          {canBulkEdit && (
+            <>
+          <select aria-label="Assign owner" value={bulkOwnerId} onChange={(e) => setBulkOwnerId(e.target.value)} style={{ height: '32px', padding: '0 8px', fontSize: '12px' }}>
             <option value="">Assign owner...</option>
-            {staffUsers.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+            {staffUsers.map((u) => <option key={u.id} value={u.id}>{personLabel(u, u.role.name)}</option>)}
           </select>
-          <select value={bulkStatusId} onChange={(e) => setBulkStatusId(e.target.value)} style={{ height: '32px', padding: '0 8px', fontSize: '12px' }}>
+          <select aria-label="Set status" value={bulkStatusId} onChange={(e) => setBulkStatusId(e.target.value)} style={{ height: '32px', padding: '0 8px', fontSize: '12px' }}>
             <option value="">Set status...</option>
-            {statuses.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+            {statuses.map((s) => <option key={s.id} value={s.id}>{s.name}{s.requires_deadline ? ' (Deadline req)' : ''}{s.requires_remarks ? ' (Remarks req)' : ''}</option>)}
           </select>
-          <input type="date" value={bulkDeadline} onChange={(e) => setBulkDeadline(e.target.value)} style={{ height: '32px', padding: '0 8px', fontSize: '12px' }} />
-          <button type="button" onClick={handleBulkApply} disabled={bulk.submitting} className="btn-primary">{bulk.submitting ? 'Applying...' : 'Apply Bulk'}</button>
+          <input type="date" aria-label="Deadline" value={bulkDeadline} onChange={(e) => setBulkDeadline(e.target.value)} style={{ height: '32px', padding: '0 8px', fontSize: '12px' }} />
+          <button type="button" onClick={handleBulkApply} disabled={bulk.submitting || !(bulkOwnerId || bulkStatusId || bulkDeadline)} className="btn-primary">{bulk.submitting ? 'Applying...' : 'Apply Bulk'}</button>
+            </>
+          )}
           <button type="button" onClick={() => { setSelectedIds([]); bulk.setError(''); }} className="btn-secondary">Clear</button>
         </div>
       )}
@@ -661,26 +661,36 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
         <div className="modal-overlay" onClick={() => setShowMeetingModal(false)}>
           <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '640px', padding: '22px', overflowY: 'auto' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
-              <h2 style={{ fontSize: '17px', fontWeight: 700 }}>Project Meeting Notes</h2>
+              <h2 style={{ fontSize: '17px', fontWeight: 700 }}>Meeting Notes</h2>
               <button aria-label="Close" type="button" onClick={() => setShowMeetingModal(false)} style={{ background: 'none', border: 'none', cursor: 'pointer' }}><X size={18} /></button>
             </div>
 
-            {!projectId && (
-              <p style={{ fontSize: '12.5px', color: 'var(--text-subtle)', marginBottom: '10px' }}>
-                Using project: <strong>{projects[0]?.name || 'None'}</strong> (select a project in filter bar to target a specific project).
-              </p>
+            <div style={{ marginBottom: '12px' }}>
+              <Field label="Project *">
+                <select required value={mnProjectId} onChange={(e) => setMnProjectId(e.target.value)}>
+                  <option value="" disabled>Select project...</option>
+                  {projects.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.code})</option>)}
+                </select>
+              </Field>
+            </div>
+
+            {canWriteNotes && mnProjectId && (
+              <form onSubmit={handleSaveMeetingNote} style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginBottom: '18px' }}>
+                <Field label="Title *"><input required minLength={3} maxLength={200} value={mnTitle} onChange={(e) => setMnTitle(e.target.value)} /></Field>
+                <Field label="Attendees" hint="Separate with commas"><input value={mnAttendees} onChange={(e) => setMnAttendees(e.target.value)} /></Field>
+                <Field label="Summary and decisions *"><textarea rows={3} required value={mnSummary} onChange={(e) => setMnSummary(e.target.value)} /></Field>
+                <p style={{ fontSize: '12px', color: 'var(--text-subtle)' }}>
+                  {selectedIds.length > 0 ? `Will be linked to the ${selectedIds.length} selected ticket(s).` : 'Select tickets in the list first to link them.'}
+                </p>
+                <FormError message={meeting.error} />
+                <button type="submit" disabled={meeting.submitting} className="btn-primary" style={{ alignSelf: 'flex-end' }}>{meeting.submitting ? 'Saving...' : 'Save Meeting Note'}</button>
+              </form>
             )}
 
-            <form onSubmit={handleSaveMeetingNote} style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginBottom: '18px' }}>
-              <input type="text" required value={mnTitle} onChange={(e) => setMnTitle(e.target.value)} placeholder="Meeting title (e.g. CAG Weekly Sync)" style={{ height: '34px', padding: '0 10px' }} />
-              <input type="text" value={mnAttendees} onChange={(e) => setMnAttendees(e.target.value)} placeholder="Attendees (comma-separated)" style={{ height: '34px', padding: '0 10px' }} />
-              <textarea rows={3} required value={mnSummary} onChange={(e) => setMnSummary(e.target.value)} placeholder="Summary & decisions (links automatically to any checked rows in table)" style={{ padding: '8px 10px' }} />
-              <FormError message={meeting.error || meetingsError?.message} />
-              <button type="submit" disabled={meeting.submitting} className="btn-primary" style={{ alignSelf: 'flex-end' }}>{meeting.submitting ? 'Saving...' : 'Save Meeting Note'}</button>
-            </form>
-
+            {mnProjectId && !meetingsQuery.data && <QueryCard query={meetingsQuery} />}
+            {meetingsQuery.data?.data.length === 0 && <p style={{ fontSize: '12.5px', color: 'var(--text-subtle)' }}>No meeting notes for this project yet.</p>}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-              {(meetingsRes?.data || []).map((m) => (
+              {(meetingsQuery.data?.data || []).map((m) => (
                 <div key={m.id} className="ops-card" style={{ padding: '12px', backgroundColor: 'var(--bg-card-subtle)' }}>
                   <div style={{ fontWeight: 600, fontSize: '13.5px' }}>{m.title}</div>
                   <div style={{ fontSize: '11.5px', color: 'var(--text-subtle)', marginBottom: '4px' }}>

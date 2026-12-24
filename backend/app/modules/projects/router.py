@@ -1,10 +1,10 @@
 from __future__ import annotations
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import (
@@ -14,10 +14,12 @@ from app.core.deps import (
     get_accessible_projects_query,
     get_current_user,
     get_effective_role_and_permissions,
+    has_any,
     require_permission,
     validate_assignee,
     validate_team,
 )
+from app.core.options import PROJECT_STATUSES, SEVERITIES, SPACE_TYPES, TAXONOMY_VISIBILITIES, one_of
 from app.db.session import get_db
 from app.models import (
     MeetingNote,
@@ -34,6 +36,7 @@ from app.models import (
     WorkflowStatus,
 )
 from app.services.audit_service import record_audit
+from app.services.ticket_service import FIELD_PERMISSIONS
 
 router = APIRouter(tags=["Spaces, Projects, Taxonomies & Statuses"])
 
@@ -41,7 +44,7 @@ router = APIRouter(tags=["Spaces, Projects, Taxonomies & Statuses"])
 class ProjectCreate(BaseModel):
     code: str = Field(..., min_length=2, max_length=20, pattern=r"^\s*[A-Za-z0-9][A-Za-z0-9_-]*\s*$")
     name: str = Field(..., min_length=2, max_length=140)
-    space_type: str = Field("external", pattern="^(internal|external)$")
+    space_type: str = Field("external", pattern=one_of(SPACE_TYPES))
     client_org_name: Optional[str] = Field(None, max_length=140)
     description: Optional[str] = None
     health_summary: Optional[str] = None
@@ -54,7 +57,7 @@ class ProjectUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=2, max_length=140)
     client_org_name: Optional[str] = Field(None, max_length=140)
     description: Optional[str] = None
-    status: Optional[str] = Field(None, pattern="^(active|at_risk|on_hold|completed|archived)$")
+    status: Optional[str] = Field(None, pattern=one_of(PROJECT_STATUSES))
     health_summary: Optional[str] = None
     custom_settings: Optional[Dict[str, Any]] = None
 
@@ -71,18 +74,21 @@ class AssignTeamPayload(BaseModel):
 class ModuleCreate(BaseModel):
     name: str = Field(..., min_length=2, max_length=120)
     description: Optional[str] = None
-    visibility: str = Field("all", pattern="^(all|internal_only)$")
+    visibility: str = Field("all", pattern=one_of(TAXONOMY_VISIBILITIES))
     default_team_id: Optional[uuid.UUID] = None
     default_assignee_id: Optional[uuid.UUID] = None
+    # Asks for one more required detail on tickets of this module, e.g. "Affected office"
+    detail_label: Optional[str] = Field(None, max_length=80)
     sort_order: int = 1
 
 
 class ModuleUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=2, max_length=120)
     description: Optional[str] = None
-    visibility: Optional[str] = Field(None, pattern="^(all|internal_only)$")
+    visibility: Optional[str] = Field(None, pattern=one_of(TAXONOMY_VISIBILITIES))
     default_team_id: Optional[uuid.UUID] = None
     default_assignee_id: Optional[uuid.UUID] = None
+    detail_label: Optional[str] = Field(None, max_length=80)
     sort_order: Optional[int] = None
     status: Optional[str] = Field(None, pattern="^(active|archived)$")
 
@@ -90,16 +96,16 @@ class ModuleUpdate(BaseModel):
 class CategoryCreate(BaseModel):
     name: str = Field(..., min_length=2, max_length=120)
     description: Optional[str] = None
-    visibility: str = Field("all", pattern="^(all|internal_only)$")
-    default_severity: str = Field("medium", pattern="^(critical|high|medium|low)$")
+    visibility: str = Field("all", pattern=one_of(TAXONOMY_VISIBILITIES))
+    default_severity: str = Field("medium", pattern=one_of(SEVERITIES))
     sort_order: int = 1
 
 
 class CategoryUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=2, max_length=120)
     description: Optional[str] = None
-    visibility: Optional[str] = Field(None, pattern="^(all|internal_only)$")
-    default_severity: Optional[str] = Field(None, pattern="^(critical|high|medium|low)$")
+    visibility: Optional[str] = Field(None, pattern=one_of(TAXONOMY_VISIBILITIES))
+    default_severity: Optional[str] = Field(None, pattern=one_of(SEVERITIES))
     sort_order: Optional[int] = None
     status: Optional[str] = Field(None, pattern="^(active|archived)$")
 
@@ -148,7 +154,7 @@ async def _get_project_or_404(db: AsyncSession, project_id: uuid.UUID) -> Projec
 
 @router.get("/projects")
 async def list_projects(
-    space_type: Optional[str] = Query(None, pattern="^(internal|external)$"),
+    space_type: Optional[str] = Query(None, pattern=one_of(SPACE_TYPES)),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -308,13 +314,13 @@ async def update_project(
 
     if payload.name is not None:
         proj.name = payload.name.strip()
-    if payload.client_org_name is not None:
+    if "client_org_name" in payload.model_fields_set:
         proj.client_org_name = payload.client_org_name
-    if payload.description is not None:
+    if "description" in payload.model_fields_set:
         proj.description = payload.description
     if payload.status is not None:
         proj.status = payload.status
-    if payload.health_summary is not None:
+    if "health_summary" in payload.model_fields_set:
         proj.health_summary = payload.health_summary
     if payload.custom_settings is not None:
         merged = dict(proj.custom_settings or {})
@@ -600,6 +606,7 @@ async def list_project_modules(
                 "visibility": m.visibility,
                 "default_team_id": str(m.default_team_id) if m.default_team_id else None,
                 "default_assignee_id": str(m.default_assignee_id) if m.default_assignee_id else None,
+                "detail_label": m.detail_label,
                 "sort_order": m.sort_order,
                 "status": m.status,
                 "created_at": m.created_at.isoformat(),
@@ -641,6 +648,7 @@ async def create_project_module(
         visibility=payload.visibility,
         default_team_id=payload.default_team_id,
         default_assignee_id=payload.default_assignee_id,
+        detail_label=(payload.detail_label or "").strip() or None,
         sort_order=payload.sort_order,
     )
     db.add(mod)
@@ -684,14 +692,14 @@ async def update_project_module(
 
     if payload.name is not None:
         mod.name = payload.name.strip()
-    if payload.description is not None:
-        mod.description = payload.description
+    # These can be cleared again by sending null
+    for field in ("description", "default_team_id", "default_assignee_id"):
+        if field in payload.model_fields_set:
+            setattr(mod, field, getattr(payload, field))
+    if "detail_label" in payload.model_fields_set:
+        mod.detail_label = (payload.detail_label or "").strip() or None
     if payload.visibility is not None:
         mod.visibility = payload.visibility
-    if payload.default_team_id is not None:
-        mod.default_team_id = payload.default_team_id
-    if payload.default_assignee_id is not None:
-        mod.default_assignee_id = payload.default_assignee_id
     if payload.sort_order is not None:
         mod.sort_order = payload.sort_order
     if payload.status is not None:
@@ -868,6 +876,16 @@ def _serialize_status(s: WorkflowStatus, is_client: bool = False) -> Dict[str, A
     }
 
 
+def _serialize_statuses(rows: Iterable[WorkflowStatus], is_client: bool) -> List[Dict[str, Any]]:
+    if is_client:
+        # Several internal statuses can share one client label; clients see each label once
+        first_by_label: Dict[str, WorkflowStatus] = {}
+        for ws in rows:
+            first_by_label.setdefault(ws.client_label, ws)
+        rows = first_by_label.values()
+    return [_serialize_status(ws, is_client) for ws in rows]
+
+
 @router.get("/statuses")
 async def list_workflow_statuses(
     project_id: Optional[uuid.UUID] = Query(None),
@@ -886,7 +904,7 @@ async def list_workflow_statuses(
     stmt = stmt.order_by(WorkflowStatus.sort_order.asc(), WorkflowStatus.name.asc())
     is_client = user.role.dashboard_archetype == "client"
     rows = (await db.execute(stmt)).scalars().all()
-    return {"data": [_serialize_status(s, is_client) for s in rows]}
+    return {"data": _serialize_statuses(rows, is_client)}
 
 
 @router.post("/statuses", status_code=status.HTTP_201_CREATED)
@@ -926,6 +944,15 @@ async def update_workflow_status(
 
     if ws.project_id:
         await check_project_permission(db, actor, await _get_project_or_404(db, ws.project_id))
+
+    if payload.name and payload.name != ws.name:
+        # Auto-close targets are stored by name and must follow the rename
+        in_scope = [WorkflowStatus.project_id == ws.project_id] if ws.project_id else []
+        await db.execute(
+            update(WorkflowStatus)
+            .where(WorkflowStatus.auto_target_status_name == ws.name, *in_scope)
+            .values(auto_target_status_name=payload.name)
+        )
 
     nullable = {"description", "auto_close_hours", "auto_target_status_name"}
     for k, v in payload.model_dump(exclude_unset=True).items():
@@ -968,8 +995,6 @@ async def get_ticket_raising_schema(
 
     mods = (await db.execute(mod_stmt.order_by(ProjectModule.sort_order.asc()))).scalars().all()
     cats = (await db.execute(cat_stmt.order_by(ProjectCategory.sort_order.asc()))).scalars().all()
-    if form_mode == "developer" and any(c.visibility == "internal_only" for c in cats):
-        cats = [c for c in cats if c.visibility == "internal_only" or c.name.lower() == "pain point"]
 
     statuses = (
         await db.execute(
@@ -1000,9 +1025,22 @@ async def get_ticket_raising_schema(
             User.is_active.is_(True),
             Role.dashboard_archetype != "client",
         )
+        if not has_any(user, perms, "ticket:assign", "ticket:triage"):
+            # Same rule as when assigning: yourself, plus direct reports for leads
+            mine = [User.id == user.id]
+            if "ticket:assign_juniors" in perms:
+                mine.append(User.reports_to_id == user.id)
+            u_stmt = u_stmt.where(or_(*mine))
         u_rows = (await db.execute(u_stmt.order_by(User.name.asc()))).scalars().all()
         assignable_users = [
-            {"id": str(u.id), "name": u.name, "seniority": u.seniority, "role": u.role.name}
+            {
+                "id": str(u.id),
+                "name": u.name,
+                "username": u.username,
+                "email": u.email,
+                "seniority": u.seniority,
+                "role": u.role.name,
+            }
             for u in u_rows
         ]
 
@@ -1010,6 +1048,10 @@ async def get_ticket_raising_schema(
         "project": {"id": str(proj.id), "code": proj.code, "name": proj.name, "space_type": proj.space_type},
         "form_mode": form_mode,
         "permissions": sorted(list(perms)),
+        # What this user may change on a ticket here, so forms only offer what will be accepted
+        "editable_fields": []
+        if is_client
+        else [field for field, keys in FIELD_PERMISSIONS.items() if has_any(user, perms, *keys)],
         "capabilities": {
             "can_set_bs_brief": "ticket:translate" in perms or form_mode in ("business_support", "admin"),
             "can_assign_owner": "ticket:assign" in perms or "ticket:assign_juniors" in perms or form_mode in ("business_support", "admin"),
@@ -1017,15 +1059,15 @@ async def get_ticket_raising_schema(
             "can_set_deadline": form_mode != "client",
         },
         "modules": [
-            {"id": str(m.id), "name": m.name, "visibility": m.visibility, "description": m.description}
+            {"id": str(m.id), "name": m.name, "visibility": m.visibility, "description": m.description, "detail_label": m.detail_label}
             for m in mods
         ],
         "categories": [
             {"id": str(c.id), "name": c.name, "visibility": c.visibility, "default_severity": c.default_severity}
             for c in cats
         ],
-        "statuses": [_serialize_status(s, is_client) for s in statuses],
-        "severities": ["critical", "high", "medium", "low"],
+        "statuses": _serialize_statuses(statuses, is_client),
+        "severities": list(SEVERITIES),
         "assignable_teams": assignable_teams,
         "assignable_users": assignable_users,
     }

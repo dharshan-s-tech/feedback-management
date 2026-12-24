@@ -261,7 +261,7 @@ async def test_dangling_reference_is_never_a_500(client):
     res = await client.post("/notifications/mailboxes", json={
         "provider": "webhook", "mailbox_address": "x@example.com", "project_id": str(uuid.uuid4()),
     })
-    assert res.status_code == 409
+    assert res.status_code == 404
 
 
 async def test_security_headers_and_request_id(client):

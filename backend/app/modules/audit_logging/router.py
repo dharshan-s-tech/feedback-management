@@ -107,6 +107,15 @@ async def list_audit_logs(
     }
 
 
+@router.get("/actions")
+async def list_audit_actions(
+    user: User = Depends(require_permission("audit:view")), db: AsyncSession = Depends(get_db)
+):
+    """Actions that occur in the entries this user may see, for the filter list."""
+    stmt = await scope_to_projects(db, user, select(AuditLog.action).distinct(), AuditLog.project_id)
+    return {"data": (await db.execute(stmt.order_by(AuditLog.action))).scalars().all()}
+
+
 @router.post("/recover/{ticket_id}")
 async def recover_deleted_ticket(
     ticket_id: uuid.UUID,

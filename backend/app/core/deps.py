@@ -19,9 +19,10 @@ from app.models import (
     Ticket,
     User,
 )
+from app.services import two_factor
 
 
-async def get_current_user(
+async def get_session_user(
     db: AsyncSession = Depends(get_db),
     access_token: Optional[str] = Cookie(default=None),
     authorization: Optional[str] = Header(default=None),
@@ -72,6 +73,18 @@ async def get_current_user(
     if payload.get("ver", 0) != user.token_version:
         # Password change, reset or admin action invalidated every older session
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session expired")
+    return user
+
+
+async def get_current_user(user: User = Depends(get_session_user)) -> User:
+    """
+    The signed-in user, for everything except the few routes needed to set up two-factor sign-in.
+    Accounts that must use a second factor can do nothing else before they have one.
+    """
+    if two_factor.must_enrol(user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="Set up two-factor sign-in on your account to continue"
+        )
     return user
 
 

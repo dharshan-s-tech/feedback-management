@@ -17,71 +17,20 @@ import {
 } from 'lucide-react';
 import { apiFetch, ProjectItem, UserProfile } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
-import { useAuthConfig } from '../lib/authConfig';
+import { usePasswordRule } from '../lib/authConfig';
+import { AVAILABILITY_COLORS } from '../lib/access';
+import { useOptions } from '../lib/options';
+import { personLabel, UserRow } from '../lib/people';
+import { TwoFactorPanel } from '../components/TwoFactorPanel';
+import { QueryCard } from '../components/Feedback';
 import { useStaggerEntrance } from '../lib/motion';
 
-interface StaffOption {
-  id: string;
-  name: string;
-  email: string;
-  role: { name: string; dashboard_archetype: string };
-}
-
-type AvailabilityOption = {
-  value: UserProfile['availability'];
-  label: string;
-  desc: string;
-  dotColor: string;
-};
-
-const AVAILABILITY_OPTIONS: AvailabilityOption[] = [
-  {
-    value: 'available',
-    label: 'Available',
-    desc: 'Active & ready for ticket assignments',
-    dotColor: 'var(--resolved-dot)',
-  },
-  {
-    value: 'on_break',
-    label: 'On Break',
-    desc: 'Stepped away briefly during shift',
-    dotColor: 'var(--high-dot)',
-  },
-  {
-    value: 'offline',
-    label: 'Offline',
-    desc: 'Signed off / outside working hours',
-    dotColor: 'var(--low-dot)',
-  },
-  {
-    value: 'on_leave',
-    label: 'On Leave',
-    desc: 'Planned leave — route tickets to backup',
-    dotColor: 'var(--urgent-dot)',
-  },
-];
-
-const SHIFT_PRESETS = [
-  'Standard',
-  'Morning (08:00–17:00)',
-  'Afternoon (13:00–22:00)',
-  'Night / On-Call',
-  'Flexible',
-];
-
-const TIMEZONE_OPTIONS = [
-  'Asia/Kolkata',
-  'UTC',
-  'Europe/London',
-  'America/New_York',
-  'America/Los_Angeles',
-  'Asia/Singapore',
-  'Australia/Sydney',
-];
+const BROWSER_TIMEZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
   const { theme, toggleTheme, updateProfile } = useAuth();
   const navigate = useNavigate();
+  const { choices, labelOf } = useOptions();
 
   const [tab, setTab] = useState<'profile' | 'security' | 'access'>('profile');
 
@@ -92,11 +41,11 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
   const [emailPassword, setEmailPassword] = useState('');
   const emailChanged = email.trim().toLowerCase() !== user.email;
   const [availability, setAvailability] = useState<UserProfile['availability']>(user.availability);
-  const [shift, setShift] = useState(user.shift || 'Standard');
+  const [shift, setShift] = useState(user.shift);
   const [backupAssigneeId, setBackupAssigneeId] = useState(user.backup_assignee_id || '');
   const [jobTitle, setJobTitle] = useState(user.preferences?.profile?.job_title || '');
   const [phone, setPhone] = useState(user.preferences?.profile?.phone || '');
-  const [timezone, setTimezone] = useState(user.preferences?.profile?.timezone || 'Asia/Kolkata');
+  const [timezone, setTimezone] = useState(user.preferences?.profile?.timezone || BROWSER_TIMEZONE);
   const [statusNote, setStatusNote] = useState(user.preferences?.profile?.status_note || '');
 
   // Notification preferences
@@ -114,18 +63,18 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [savingPassword, setSavingPassword] = useState(false);
-  const minLength = useAuthConfig().data?.password_min_length ?? 10;
+  const { minLength, hint: passwordHint } = usePasswordRule();
   const [passwordFeedback, setPasswordFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const isClient = user.role.dashboard_archetype === 'client';
 
   const { data: usersRes } = useQuery({
     queryKey: ['rbac-users-profile-lookup'],
-    queryFn: () => apiFetch<{ data: StaffOption[] }>('/rbac/users'),
+    queryFn: () => apiFetch<{ data: UserRow[] }>('/rbac/users'),
     enabled: !isClient,
   });
 
-  const { data: projectsRes } = useQuery({
+  const projectsQuery = useQuery({
     queryKey: ['projects'],
     queryFn: () => apiFetch<{ data: ProjectItem[] }>('/projects'),
   });
@@ -133,7 +82,8 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
   const backupCandidates = (usersRes?.data || []).filter(
     (u) => u.id !== user.id && u.role.dashboard_archetype !== 'client'
   );
-  const projects = projectsRes?.data || [];
+  const projects = projectsQuery.data?.data || [];
+  const timezones = [...new Set([timezone, 'UTC', ...Intl.supportedValuesOf('timeZone')])];
 
   const ref = useStaggerEntrance('.profile-anim', [tab]);
 
@@ -142,8 +92,7 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
     setProfileFeedback(null);
     try {
       await updateProfile({ availability: next });
-      const label = AVAILABILITY_OPTIONS.find((o) => o.value === next)?.label || next;
-      setProfileFeedback({ type: 'ok', text: `Availability updated to ${label}.` });
+      setProfileFeedback({ type: 'ok', text: `Availability updated to ${labelOf('availabilities', next)}.` });
     } catch (err) {
       setAvailability(user.availability);
       setProfileFeedback({
@@ -163,9 +112,7 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
         username: username.trim() || undefined,
         email: email.trim(),
         current_password: emailChanged ? emailPassword : undefined,
-        availability,
-        shift: shift.trim() || 'Standard',
-        backup_assignee_id: backupAssigneeId,
+        ...(isClient ? {} : { shift: shift.trim() || undefined, backup_assignee_id: backupAssigneeId }),
         job_title: jobTitle,
         phone,
         timezone,
@@ -212,10 +159,6 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setPasswordFeedback(null);
-    if (newPassword.length < minLength) {
-      setPasswordFeedback({ type: 'err', text: `New password must be at least ${minLength} characters.` });
-      return;
-    }
     if (newPassword !== confirmPassword) {
       setPasswordFeedback({ type: 'err', text: 'New password and confirmation do not match.' });
       return;
@@ -232,7 +175,7 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
-      setPasswordFeedback({ type: 'ok', text: 'Password updated cleanly.' });
+      setPasswordFeedback({ type: 'ok', text: 'Password updated.' });
     } catch (err) {
       setPasswordFeedback({
         type: 'err',
@@ -243,8 +186,11 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
     }
   };
 
-  const currentAvailMeta =
-    AVAILABILITY_OPTIONS.find((o) => o.value === user.availability) || AVAILABILITY_OPTIONS[0];
+  const openTab = (next: typeof tab) => {
+    setTab(next);
+    setProfileFeedback(null);
+    setPasswordFeedback(null);
+  };
 
   return (
     <div ref={ref} className="page-canvas" style={{ maxWidth: '1080px' }}>
@@ -279,7 +225,7 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
             }}
           >
             {user.initials}
-            <span
+            {!isClient && <span
               style={{
                 position: 'absolute',
                 bottom: '2px',
@@ -288,18 +234,18 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
                 height: '14px',
                 borderRadius: '50%',
                 border: '2.5px solid var(--bg-card)',
-                backgroundColor: currentAvailMeta.dotColor,
+                backgroundColor: AVAILABILITY_COLORS[user.availability],
               }}
-            />
+            />}
           </div>
 
           <div style={{ minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
               <h1 style={{ fontSize: '22px', fontWeight: 700 }}>{user.name}</h1>
               <span className="badge badge-progress">{user.role.name}</span>
-              {user.seniority !== 'na' && (
+              {!isClient && user.seniority !== 'na' && (
                 <span className="badge badge-medium" style={{ textTransform: 'capitalize' }}>
-                  {user.seniority}
+                  {labelOf('seniorities', user.seniority)}
                 </span>
               )}
             </div>
@@ -319,18 +265,15 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
                 marginTop: '6px',
               }}
             >
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                <span
-                  style={{
-                    width: '8px',
-                    height: '8px',
-                    borderRadius: '50%',
-                    backgroundColor: currentAvailMeta.dotColor,
-                  }}
-                />
-                <strong>{currentAvailMeta.label}</strong>
-              </span>
-              <span>· Shift: {user.shift || 'Standard'}</span>
+              {!isClient && (
+                <>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                    <span style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: AVAILABILITY_COLORS[user.availability] }} />
+                    <strong>{labelOf('availabilities', user.availability)}</strong>
+                  </span>
+                  <span>· Shift: {user.shift}</span>
+                </>
+              )}
               {user.preferences?.profile?.status_note && (
                 <span>· "{user.preferences.profile.status_note}"</span>
               )}
@@ -356,22 +299,15 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
         <button
           type="button"
           className={tab === 'profile' ? 'btn-primary' : 'btn-secondary'}
-          onClick={() => {
-            setTab('profile');
-            setProfileFeedback(null);
-          }}
+          onClick={() => openTab('profile')}
         >
           <UserIcon size={14} />
-          <span>Profile & Availability</span>
+          <span>{isClient ? 'Profile' : 'Profile & Availability'}</span>
         </button>
         <button
           type="button"
           className={tab === 'security' ? 'btn-primary' : 'btn-secondary'}
-          onClick={() => {
-            setTab('security');
-            setProfileFeedback(null);
-            setPasswordFeedback(null);
-          }}
+          onClick={() => openTab('security')}
         >
           <Shield size={14} />
           <span>Security & Preferences</span>
@@ -379,10 +315,10 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
         <button
           type="button"
           className={tab === 'access' ? 'btn-primary' : 'btn-secondary'}
-          onClick={() => setTab('access')}
+          onClick={() => openTab('access')}
         >
           <Briefcase size={14} />
-          <span>Role, Teams & Projects</span>
+          <span>{isClient ? 'Projects' : 'Role, Teams & Projects'}</span>
         </button>
       </div>
 
@@ -407,7 +343,7 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
             </div>
           )}
 
-          {/* Availability Status Selector */}
+          {!isClient && (
           <div className="ops-card profile-anim" style={{ padding: '22px 24px' }}>
             <div style={{ marginBottom: '14px' }}>
               <h2 style={{ fontSize: '16px', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -415,7 +351,7 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
                 <span>Availability Status</span>
               </h2>
               <p style={{ fontSize: '13px', color: 'var(--text-subtle)', marginTop: '3px' }}>
-                Choose your current working state here. Your sidebar badge updates automatically without accidental clicks.
+                Shown to your colleagues when they assign tickets.
               </p>
             </div>
 
@@ -426,7 +362,7 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
                 gap: '12px',
               }}
             >
-              {AVAILABILITY_OPTIONS.map((opt) => {
+              {choices('availabilities').map((opt) => {
                 const selected = availability === opt.value;
                 return (
                   <button
@@ -450,7 +386,7 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
                             width: '9px',
                             height: '9px',
                             borderRadius: '50%',
-                            backgroundColor: opt.dotColor,
+                            backgroundColor: AVAILABILITY_COLORS[opt.value],
                           }}
                         />
                         {opt.label}
@@ -459,20 +395,18 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
                         <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--primary)' }}>ACTIVE</span>
                       )}
                     </div>
-                    <div style={{ fontSize: '12px', color: 'var(--text-subtle)', marginTop: '5px' }}>
-                      {opt.desc}
-                    </div>
                   </button>
                 );
               })}
             </div>
           </div>
+          )}
 
           {/* Personal & Work Information Form */}
           <form onSubmit={handleSaveProfile} className="ops-card profile-anim" style={{ padding: '24px' }}>
             <h2 style={{ fontSize: '16px', fontWeight: 700, marginBottom: '4px' }}>Profile Information</h2>
             <p style={{ fontSize: '13px', color: 'var(--text-subtle)', marginBottom: '20px' }}>
-              Keep your identity, contact handle, shift schedule, and backup coverage up to date.
+              {isClient ? 'Keep your contact details up to date.' : 'Keep your contact details, shift and backup up to date.'}
             </p>
 
             <div
@@ -483,7 +417,8 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
               }}
             >
               <div>
-                <label className="ops-label">Full Name *</label>
+                <label>
+                <span className="ops-label">Full Name *</span>
                 <input
                   className="ops-input"
                   value={name}
@@ -491,22 +426,26 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
                   required
                   minLength={2}
                 />
+                </label>
               </div>
 
               <div>
-                <label className="ops-label">User ID (Login Username)</label>
+                <label>
+                <span className="ops-label">User ID (for sign-in)</span>
                 <input
                   className="ops-input font-mono"
-                  placeholder="e.g. akilan.m (3–64 lowercase chars)"
+                  placeholder="3 to 64 characters"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   minLength={3}
                   maxLength={64}
                 />
+                </label>
               </div>
 
               <div>
-                <label className="ops-label">Work Email (Login Email) *</label>
+                <label>
+                <span className="ops-label">Email *</span>
                 <input
                   type="email"
                   className="ops-input"
@@ -514,6 +453,7 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
                   onChange={(e) => setEmail(e.target.value)}
                   required
                 />
+                </label>
               </div>
 
               {emailChanged && (
@@ -532,61 +472,60 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
               )}
 
               <div>
-                <label className="ops-label">Job Title / Focus</label>
+                <label>
+                <span className="ops-label">Job Title</span>
                 <input
                   className="ops-input"
-                  placeholder="e.g. Backend Lead, Business Support SPOC"
                   value={jobTitle}
                   onChange={(e) => setJobTitle(e.target.value)}
                 />
+                </label>
               </div>
 
               <div>
-                <label className="ops-label">Phone / Contact Handle</label>
+                <label>
+                <span className="ops-label">Phone</span>
                 <input
                   className="ops-input"
-                  placeholder="e.g. +91 98765 43210 or @slack-handle"
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
                 />
+                </label>
               </div>
 
               <div>
-                <label className="ops-label">Timezone</label>
+                <label>
+                <span className="ops-label">Timezone</span>
                 <select
                   className="ops-select"
                   value={timezone}
                   onChange={(e) => setTimezone(e.target.value)}
                 >
-                  {TIMEZONE_OPTIONS.map((tz) => (
+                  {timezones.map((tz) => (
                     <option key={tz} value={tz}>
                       {tz}
                     </option>
                   ))}
                 </select>
-              </div>
-
-              <div>
-                <label className="ops-label">Shift Schedule</label>
-                <select
-                  className="ops-select"
-                  value={SHIFT_PRESETS.includes(shift) ? shift : 'custom'}
-                  onChange={(e) => {
-                    if (e.target.value !== 'custom') setShift(e.target.value);
-                  }}
-                >
-                  {SHIFT_PRESETS.map((s) => (
-                    <option key={s} value={s}>
-                      {s}
-                    </option>
-                  ))}
-                  {!SHIFT_PRESETS.includes(shift) && <option value="custom">{shift}</option>}
-                </select>
+                </label>
               </div>
 
               {!isClient && (
                 <div>
-                  <label className="ops-label">Backup / Handoff Assignee</label>
+                  <label>
+                  <span className="ops-label">Shift Schedule</span>
+                  <input className="ops-input" list="shift-suggestions" maxLength={80} value={shift} onChange={(e) => setShift(e.target.value)} />
+                  <datalist id="shift-suggestions">
+                    {choices('shift_suggestions').map((c) => <option key={c.value} value={c.value} />)}
+                  </datalist>
+                  </label>
+                </div>
+              )}
+
+              {!isClient && (
+                <div>
+                  <label>
+                  <span className="ops-label">Backup / Handoff Assignee</span>
                   <select
                     className="ops-select"
                     value={backupAssigneeId}
@@ -595,18 +534,18 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
                     <option value="">None configured</option>
                     {backupCandidates.map((u) => (
                       <option key={u.id} value={u.id}>
-                        {u.name} ({u.role.name})
+                        {personLabel(u, u.role.name)}
                       </option>
                     ))}
                   </select>
+                  </label>
                 </div>
               )}
 
               <div style={{ gridColumn: '1 / -1' }}>
-                <label className="ops-label">Status Note (visible on your profile)</label>
+                <label className="ops-label">Status Note</label>
                 <input
                   className="ops-input"
-                  placeholder="e.g. Reviewing CAG release tickets until 4 PM"
                   value={statusNote}
                   onChange={(e) => setStatusNote(e.target.value)}
                   maxLength={160}
@@ -638,7 +577,7 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
               <span>Change Password</span>
             </h2>
             <p style={{ fontSize: '13px', color: 'var(--text-subtle)', margin: '4px 0 18px' }}>
-              Use at least {minLength} characters. Other devices will be signed out. Password updates are recorded in the workspace audit log.
+              New password: {passwordHint}. Other devices will be signed out.
             </p>
 
             {passwordFeedback && (
@@ -662,7 +601,8 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
               <div>
-                <label className="ops-label">Current Password</label>
+                <label>
+                <span className="ops-label">Current Password</span>
                 <input
                   type="password"
                   className="ops-input"
@@ -670,9 +610,11 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
                   onChange={(e) => setCurrentPassword(e.target.value)}
                   required
                 />
+                </label>
               </div>
               <div>
-                <label className="ops-label">New Password</label>
+                <label>
+                <span className="ops-label">New Password</span>
                 <input
                   type="password"
                   className="ops-input"
@@ -681,9 +623,11 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
                   minLength={minLength}
                   required
                 />
+                </label>
               </div>
               <div>
-                <label className="ops-label">Confirm New Password</label>
+                <label>
+                <span className="ops-label">Confirm New Password</span>
                 <input
                   type="password"
                   className="ops-input"
@@ -692,6 +636,7 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
                   minLength={minLength}
                   required
                 />
+                </label>
               </div>
             </div>
 
@@ -701,6 +646,8 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
               </button>
             </div>
           </form>
+
+          <TwoFactorPanel />
 
           {/* Preferences */}
           <div className="ops-card profile-anim" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
@@ -751,6 +698,7 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
                 </button>
               </div>
 
+              {!isClient && (
               <label
                 style={{
                   display: 'flex',
@@ -769,6 +717,7 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
                 />
                 <span>Notify me when a ticket is assigned to me</span>
               </label>
+              )}
 
               <label
                 style={{
@@ -805,7 +754,7 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
 
       {tab === 'access' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
-          <div
+          {!isClient && <div
             style={{
               display: 'grid',
               gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
@@ -821,8 +770,8 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
                   <strong>{user.role.name}</strong>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span style={{ color: 'var(--text-subtle)' }}>Portal Archetype</span>
-                  <span style={{ textTransform: 'capitalize' }}>{user.role.dashboard_archetype.replace('_', ' ')}</span>
+                  <span style={{ color: 'var(--text-subtle)' }}>Dashboard</span>
+                  <span>{labelOf('archetypes', user.role.dashboard_archetype)}</span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <span style={{ color: 'var(--text-subtle)' }}>Hierarchy Rank</span>
@@ -866,27 +815,29 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
                     >
                       <strong>{t.name}</strong>
                       <span className="badge badge-normal" style={{ textTransform: 'capitalize' }}>
-                        {t.team_type.replace('_', ' ')} · {t.team_role}
+                        {labelOf('team_types', t.team_type)} · {t.team_role}
                       </span>
                     </div>
                   ))}
                 </div>
               )}
             </div>
-          </div>
+          </div>}
 
           {/* Assigned Projects */}
           <div className="ops-card profile-anim">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
               <h2 style={{ fontSize: '15px', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '7px' }}>
                 <FolderKanban size={15} color="var(--primary)" />
-                <span>Accessible Projects ({projects.length})</span>
+                <span>My Projects{projectsQuery.data && ` (${projects.length})`}</span>
               </h2>
               <button type="button" className="btn-secondary" onClick={() => navigate('/feedback')}>
-                View Tickets →
+                {isClient ? 'View Feedback →' : 'View Tickets →'}
               </button>
             </div>
-            {projects.length === 0 ? (
+            {!projectsQuery.data ? (
+              <QueryCard query={projectsQuery} />
+            ) : projects.length === 0 ? (
               <div style={{ fontSize: '13px', color: 'var(--text-subtle)' }}>No projects currently assigned.</div>
             ) : (
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: '10px' }}>
@@ -904,9 +855,9 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
                       <span className="font-mono" style={{ fontSize: '11px', fontWeight: 700, color: 'var(--primary)' }}>
                         {p.code}
                       </span>
-                      <span className={`badge ${p.space_type === 'internal' ? 'badge-medium' : 'badge-progress'}`}>
-                        {p.space_type.toUpperCase()}
-                      </span>
+                      {!isClient && (
+                        <span className={`badge ${p.space_type === 'internal' ? 'badge-medium' : 'badge-progress'}`}>{p.space_type.toUpperCase()}</span>
+                      )}
                     </div>
                     <div style={{ fontWeight: 700, fontSize: '13.5px', marginTop: '4px' }}>{p.name}</div>
                     <div style={{ fontSize: '11.5px', color: 'var(--text-subtle)', marginTop: '3px' }}>
@@ -918,7 +869,7 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
             )}
           </div>
 
-          {/* Permissions */}
+          {!isClient && (
           <div className="ops-card profile-anim">
             <h2 style={{ fontSize: '15px', fontWeight: 700, marginBottom: '8px' }}>
               Effective Permissions ({user.permissions.length})
@@ -942,6 +893,7 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
               ))}
             </div>
           </div>
+          )}
         </div>
       )}
     </div>

@@ -59,8 +59,28 @@ class Settings(BaseSettings):
     PASSWORD_RESET_EXPIRE_MINUTES: int = Field(30, ge=5)
     PASSWORD_MIN_LENGTH: int = Field(10, ge=8, le=64)
     COOKIE_SECURE: Optional[bool] = None
+    # Encrypts authenticator secrets and mailbox credentials in the database. Unset: derived from SECRET_KEY.
+    # Changing the key in use makes those values unreadable.
+    DATA_ENCRYPTION_KEY: str = ""
     HSTS_MAX_AGE_SECONDS: int = Field(31536000, ge=0)
     ENABLE_API_DOCS: Optional[bool] = None
+
+    # Suggestions for the shift field; people can type anything else
+    SHIFT_SUGGESTIONS: List[str] = [
+        "Standard",
+        "Morning (08:00-17:00)",
+        "Afternoon (13:00-22:00)",
+        "Night / On-Call",
+        "Flexible",
+    ]
+
+    # Two-factor sign-in (authenticator app)
+    TWO_FACTOR_ENABLED: bool = True  # False only blocks new enrolments
+    TWO_FACTOR_ISSUER: str = Field("Opsdesk", min_length=1, max_length=64)
+    # Who must use it, by portal type: "admin", "staff" (everyone except clients) or "all"
+    TWO_FACTOR_REQUIRED_FOR: Literal["none", "admin", "staff", "all"] = "none"
+    TWO_FACTOR_CHALLENGE_MINUTES: int = Field(5, ge=1, le=30)
+    TWO_FACTOR_RECOVERY_CODES: int = Field(10, ge=4, le=20)
 
     # Inbound webhook
     WEBHOOK_SECRET: str = _DEFAULT_DEV_WEBHOOK_SECRET
@@ -134,6 +154,23 @@ class Settings(BaseSettings):
     EMAIL_DEDUPLICATION_WINDOW_SECONDS: int = Field(60, ge=1)
     EMAIL_DELIVERY_INTERVAL_SECONDS: int = Field(10, ge=1, le=60)
 
+    # Mailbox polling. Each mailbox has its own interval; this one is the default for new mailboxes.
+    MAILBOX_POLLING_ENABLED: bool = True
+    MAILBOX_POLL_INTERVAL_SECONDS: int = Field(60, ge=15, le=3600)
+    MAILBOX_CONNECT_TIMEOUT_SECONDS: int = Field(20, ge=1, le=120)
+    MAILBOX_MAX_MESSAGES_PER_SYNC: int = Field(50, ge=1, le=500)
+    MAILBOX_MAX_MESSAGE_BYTES: int = Field(25 * 1024 * 1024, ge=65536)
+    MAILBOX_PROVIDERS: List[Literal["imap", "gmail_oauth", "ms_graph", "webhook"]] = [
+        "imap", "gmail_oauth", "ms_graph", "webhook",
+    ]
+    # Lets IMAP servers live on private addresses. Unset: refused in production, so the settings page
+    # cannot be used to reach internal services.
+    MAILBOX_ALLOW_PRIVATE_HOSTS: Optional[bool] = None
+    GOOGLE_IMAP_HOST: str = "imap.gmail.com"
+    GOOGLE_OAUTH_TOKEN_URL: str = "https://oauth2.googleapis.com/token"
+    MICROSOFT_IMAP_HOST: str = "outlook.office365.com"
+    MICROSOFT_OAUTH_TOKEN_URL: str = "https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"
+
     # Background automation
     AUTO_CLOSE_INTERVAL_MINUTES: int = Field(15, ge=1, le=60)
 
@@ -154,7 +191,7 @@ class Settings(BaseSettings):
         hide_input_in_errors=True,  # keep secrets out of startup error logs
     )
 
-    @field_validator("ENVIRONMENT", "LOG_LEVEL", "CLAMAV_POLICY", mode="before")
+    @field_validator("ENVIRONMENT", "LOG_LEVEL", "CLAMAV_POLICY", "TWO_FACTOR_REQUIRED_FOR", mode="before")
     @classmethod
     def _normalise_case(cls, value, info):
         if not isinstance(value, str):
@@ -184,6 +221,14 @@ class Settings(BaseSettings):
         return self.is_production if self.REQUIRE_EMAIL_VERIFICATION is None else self.REQUIRE_EMAIL_VERIFICATION
 
     @property
+    def data_encryption_key(self) -> str:
+        return self.DATA_ENCRYPTION_KEY or self.SECRET_KEY
+
+    @property
+    def mailbox_private_hosts_allowed(self) -> bool:
+        return not self.is_production if self.MAILBOX_ALLOW_PRIVATE_HOSTS is None else self.MAILBOX_ALLOW_PRIVATE_HOSTS
+
+    @property
     def docs_enabled(self) -> bool:
         return not self.is_production if self.ENABLE_API_DOCS is None else self.ENABLE_API_DOCS
 
@@ -207,6 +252,8 @@ class Settings(BaseSettings):
             self.REDIS_URL = f"redis://{auth}{self.REDIS_HOST}:{self.REDIS_PORT}/{self.REDIS_DB}"
         if self.CLAMAV_POLICY is None:
             self.CLAMAV_POLICY = "required" if self.is_production else "optional"
+        if self.TWO_FACTOR_REQUIRED_FOR != "none" and not self.TWO_FACTOR_ENABLED:
+            raise ValueError("TWO_FACTOR_REQUIRED_FOR needs TWO_FACTOR_ENABLED=true")
         if self.is_production:
             self._validate_production()
         return self
@@ -219,6 +266,8 @@ class Settings(BaseSettings):
             problems.append("WEBHOOK_SECRET must be a unique random value of at least 32 characters")
         if self.SECRET_KEY == self.WEBHOOK_SECRET:
             problems.append("SECRET_KEY and WEBHOOK_SECRET must differ")
+        if self.DATA_ENCRYPTION_KEY and _is_weak_secret(self.DATA_ENCRYPTION_KEY, min_length=32, defaults=()):
+            problems.append("DATA_ENCRYPTION_KEY must be a random value of at least 32 characters")
         db_password = urlsplit(self.DATABASE_URL).password or ""
         if not db_password or _is_weak_secret(db_password, min_length=12, defaults=(_DEFAULT_DEV_DB_PASSWORD,)):
             problems.append("The PostgreSQL password must be a unique random value of at least 12 characters")

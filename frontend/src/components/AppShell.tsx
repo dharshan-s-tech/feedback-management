@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { NavLink, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -6,12 +7,15 @@ import {
   SlidersHorizontal,
   FolderKanban,
   LogOut,
+  Menu,
   Plus,
   Layers,
   Users,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { PAGE_PERMISSIONS } from '../lib/access';
+import { AVAILABILITY_COLORS, PAGE_PERMISSIONS } from '../lib/access';
+import { apiFetch, ProjectItem } from '../lib/api';
+import { useOptions } from '../lib/options';
 
 interface AppShellProps {
   children: React.ReactNode;
@@ -21,10 +25,18 @@ interface AppShellProps {
 export const AppShell: React.FC<AppShellProps> = ({ children, onRaiseTicket }) => {
   const { user, logout, hasPermission } = useAuth();
   const navigate = useNavigate();
+  const { labelOf, version } = useOptions();
+  const [menuOpen, setMenuOpen] = useState(false); // only matters on small screens
+  const { data: projects } = useQuery({
+    queryKey: ['projects'],
+    queryFn: () => apiFetch<{ data: ProjectItem[] }>('/projects'),
+  });
+  const noProjects = projects?.data.length === 0;
 
   if (!user) return null;
 
   const archetype = user.role.dashboard_archetype;
+  const isClient = archetype === 'client';
 
   // Same rule as the route guards in App: staff only, by portal type or permission
   const canOpen = (permissions: string[]) =>
@@ -57,7 +69,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onRaiseTicket }) =
     },
     {
       to: '/feedback',
-      label: archetype === 'client' ? 'My Feedback' : 'Tickets',
+      label: isClient ? 'My Feedback' : 'Tickets',
       icon: ListChecks,
       show: true,
     },
@@ -83,7 +95,16 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onRaiseTicket }) =
   return (
     <div className="app-container">
       {/* Sidebar */}
-      <aside className="sidebar">
+      {menuOpen && <div className="sidebar-backdrop" onClick={() => setMenuOpen(false)} />}
+      <aside
+        className={`sidebar${menuOpen ? ' open' : ''}`}
+        onClick={(e) => {
+          if ((e.target as HTMLElement).closest('a')) setMenuOpen(false);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') setMenuOpen(false);
+        }}
+      >
         <div
           style={{
             padding: '18px 18px',
@@ -109,6 +130,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onRaiseTicket }) =
             </div>
             <span style={{ fontSize: '16px', fontWeight: 700, letterSpacing: '-0.02em', color: 'var(--text-on-dark)' }}>Opsdesk</span>
           </div>
+          {version && !isClient && (
           <span
             style={{
               fontSize: '10.5px',
@@ -119,8 +141,9 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onRaiseTicket }) =
               borderRadius: '4px',
             }}
           >
-            v3.0
+            v{version}
           </span>
+          )}
         </div>
 
         <nav style={{ flex: 1, padding: '14px 10px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
@@ -180,7 +203,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onRaiseTicket }) =
         >
           <NavLink
             to="/profile"
-            title="View & edit your profile and availability"
+            title="View & edit your profile"
             style={({ isActive }) => ({
               display: 'flex',
               alignItems: 'center',
@@ -211,32 +234,27 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onRaiseTicket }) =
               }}
             >
               {user.initials}
-              <span
-                style={{
-                  position: 'absolute',
-                  bottom: 0,
-                  right: 0,
-                  width: '9px',
-                  height: '9px',
-                  borderRadius: '50%',
-                  border: '2px solid #050b1a',
-                  backgroundColor:
-                    user.availability === 'available'
-                      ? 'var(--resolved-dot)'
-                      : user.availability === 'on_break'
-                        ? 'var(--high-dot)'
-                        : user.availability === 'on_leave'
-                          ? 'var(--urgent-dot)'
-                          : 'var(--low-dot)',
-                }}
-              />
+              {!isClient && (
+                <span
+                  style={{
+                    position: 'absolute',
+                    bottom: 0,
+                    right: 0,
+                    width: '9px',
+                    height: '9px',
+                    borderRadius: '50%',
+                    border: '2px solid #050b1a',
+                    backgroundColor: AVAILABILITY_COLORS[user.availability],
+                  }}
+                />
+              )}
             </div>
             <div style={{ minWidth: 0 }}>
               <div style={{ fontSize: '12.5px', fontWeight: 600, color: 'var(--text-on-dark)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                 {user.name}
               </div>
               <div style={{ fontSize: '11px', color: 'var(--text-on-dark-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {user.role.name} · {user.availability.replace('_', ' ')}
+                {user.role.name}{isClient ? '' : ` · ${labelOf('availabilities', user.availability)}`}
               </div>
             </div>
           </NavLink>
@@ -245,6 +263,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onRaiseTicket }) =
             type="button"
             onClick={handleLogout}
             title="Sign out"
+            aria-label="Sign out"
             style={{ background: 'transparent', border: 'none', color: 'var(--text-on-dark-muted)', cursor: 'pointer', padding: '5px', display: 'inline-flex', alignItems: 'center' }}
           >
             <LogOut size={15} />
@@ -256,18 +275,22 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onRaiseTicket }) =
       <div className="main-wrapper">
         <header className="topbar">
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <span className="badge badge-progress" style={{ textTransform: 'capitalize' }}>
-              {archetype.replace('_', ' ')} Portal
-            </span>
-            <span style={{ fontSize: '12px', color: 'var(--text-subtle)' }}>
-              100% Manual Tracking · Dynamic Project Scoping
-            </span>
+            <button type="button" className="btn-secondary menu-button" aria-label="Open menu" aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}>
+              <Menu size={16} />
+            </button>
+            <span className="badge badge-progress">{labelOf('archetypes', archetype)} Portal</span>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <button type="button" onClick={onRaiseTicket} className="btn-primary">
+            <button
+              type="button"
+              onClick={onRaiseTicket}
+              disabled={noProjects}
+              title={noProjects ? 'You are not assigned to any project yet' : undefined}
+              className="btn-primary"
+            >
               <Plus size={14} />
-              <span>{archetype === 'client' ? 'Submit Feedback' : 'Raise Ticket'}</span>
+              <span>{isClient ? 'Submit Feedback' : 'Raise Ticket'}</span>
             </button>
           </div>
         </header>

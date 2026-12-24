@@ -1,11 +1,18 @@
 import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Clock, Shield, Mail, ShieldCheck, Plus, RotateCcw, RefreshCw } from 'lucide-react';
-import { apiFetch, WorkflowStatusItem } from '../lib/api';
+import { apiFetch, ProjectItem, WorkflowStatusItem } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { useStaggerEntrance } from '../lib/motion';
+import { useOptions } from '../lib/options';
+import { RoleRow } from '../lib/people';
+import { refreshTicketData } from '../lib/refresh';
+import { useDebounced } from '../lib/useDebounced';
+import { usePagedList } from '../lib/usePagedList';
 import { useSubmit } from '../lib/useSubmit';
 import { DownloadButton, FormError, TableNote } from '../components/Feedback';
+import { ListControls, Pager } from '../components/ListControls';
+import { MailboxModal, MailboxProvider, MailboxRow, PermissionRow, RoleModal, StatusModal } from '../components/SettingsModals';
 
 const TABS = [
   { key: 'statuses', label: 'Workflow Statuses', icon: Clock, permissions: ['status:manage'] },
@@ -14,159 +21,25 @@ const TABS = [
   { key: 'logs', label: 'Audit & Email Logs', icon: ShieldCheck, permissions: ['audit:view', 'email_log:view'] },
 ] as const;
 
+const PANELS = { statuses: StatusesPanel, roles: RolesPanel, mailboxes: MailboxesPanel, logs: LogsPanel };
+
+const PAGE_SIZE = 25;
+const smallButton = { padding: '3px 9px', fontSize: '11.5px' };
+const column = { display: 'flex', flexDirection: 'column', gap: '12px' } as const;
+const when = (value: string | null) => (value ? new Date(value).toLocaleString() : '—');
+const yesNo = (value: boolean) => (value ? 'Yes' : 'No');
+
 export const SettingsAndLogsPage: React.FC = () => {
   const { hasPermission } = useAuth();
-  const queryClient = useQueryClient();
-  const { submit, submitting, error, setError } = useSubmit();
-  const canViewAudit = hasPermission('audit:view');
-  const canViewEmailLog = hasPermission('email_log:view');
   const tabs = TABS.filter((t) => t.permissions.some(hasPermission));
   const [tab, setTab] = useState(tabs[0]?.key);
-
-  const statusesQuery = useQuery({
-    queryKey: ['statuses', 'global'],
-    queryFn: () => apiFetch<{ data: WorkflowStatusItem[] }>('/statuses?include_archived=true'),
-    enabled: tab === 'statuses',
-  });
-
-  const rolesQuery = useQuery({
-    queryKey: ['rbac-roles'],
-    queryFn: () =>
-      apiFetch<{
-        data: Array<{ id: string; slug: string; name: string; dashboard_archetype: string; hierarchy_rank: number; permissions: string[] }>;
-      }>('/rbac/roles'),
-    enabled: tab === 'roles',
-  });
-
-  const permsQuery = useQuery({
-    queryKey: ['rbac-perms'],
-    queryFn: () => apiFetch<{ data: Array<{ id: string; key: string }> }>('/rbac/permissions'),
-    enabled: tab === 'roles',
-  });
-
-  const mailboxesQuery = useQuery({
-    queryKey: ['mailboxes'],
-    queryFn: () =>
-      apiFetch<{ data: Array<{ id: string; provider: string; mailbox_address: string; last_sync_status: string }> }>(
-        '/notifications/mailboxes'
-      ),
-    enabled: tab === 'mailboxes',
-  });
-
-  const [auditDraft, setAuditDraft] = useState({ search: '', ids: '' });
-  const [auditFilter, setAuditFilter] = useState(auditDraft);
-  const auditQuery = useQuery({
-    queryKey: ['audit-logs', 'settings', auditFilter],
-    queryFn: () =>
-      apiFetch<{
-        data: Array<{
-          id: string;
-          ticket_id?: string | null;
-          ticket_serial_no?: number | null;
-          actor_name: string;
-          action: string;
-          what_changed: string;
-          can_recover: boolean;
-          created_at: string;
-        }>;
-      }>(`/audit-logs?${new URLSearchParams(auditFilter)}`),
-    enabled: tab === 'logs' && canViewAudit,
-  });
-
-  const emailLogsQuery = useQuery({
-    queryKey: ['email-logs'],
-    queryFn: () =>
-      apiFetch<{
-        data: Array<{ id: string; direction: string; event_type: string; to_emails: string[]; subject: string; status: string; created_at: string }>;
-      }>('/notifications/email-logs'),
-    enabled: tab === 'logs' && canViewEmailLog,
-  });
-
-  // Status form
-  const [stName, setStName] = useState('');
-  const [stClientLabel, setStClientLabel] = useState('In Progress');
-  const [stClosed, setStClosed] = useState(false);
-  const [stAging, setStAging] = useState(true);
-  const [stRemarks, setStRemarks] = useState(false);
-  const [stAutoHours, setStAutoHours] = useState('');
-
-  // Role form
-  const [rSlug, setRSlug] = useState('');
-  const [rName, setRName] = useState('');
-  const [rArchetype, setRArchetype] = useState<'admin' | 'business_support' | 'developer' | 'client'>('developer');
-  const [rRank, setRRank] = useState(30);
-  const [rPerms, setRPerms] = useState<string[]>(['ticket:create_internal', 'ticket:update_dev_status', 'ticket:comment_internal']);
-
-  // Mailbox form
-  const [mbAddress, setMbAddress] = useState('');
-  const [mbProvider, setMbProvider] = useState('gmail_oauth');
-
   const animRef = useStaggerEntrance('.set-anim', [tab]);
-
-  const handleAddStatus = (e: React.FormEvent) => {
-    e.preventDefault();
-    return submit(async () => {
-      await apiFetch('/statuses', {
-        method: 'POST',
-        body: JSON.stringify({
-          name: stName,
-          client_label: stClientLabel,
-          is_closed: stClosed,
-          is_aging: stAging,
-          requires_remarks: stRemarks,
-          auto_close_hours: stAutoHours ? Number(stAutoHours) : null,
-          auto_target_status_name: stAutoHours ? 'Closed' : null,
-        }),
-      });
-      setStName('');
-      setStAutoHours('');
-      await statusesQuery.refetch();
-    });
-  };
-
-  const handleCreateRole = (e: React.FormEvent) => {
-    e.preventDefault();
-    return submit(async () => {
-      await apiFetch('/rbac/roles', {
-        method: 'POST',
-        body: JSON.stringify({
-          slug: rSlug,
-          name: rName,
-          dashboard_archetype: rArchetype,
-          ticket_form_mode: rArchetype,
-          hierarchy_rank: rRank,
-          permission_keys: rPerms,
-        }),
-      });
-      setRSlug('');
-      setRName('');
-      await rolesQuery.refetch();
-    });
-  };
-
-  const handleSaveMailbox = (e: React.FormEvent) => {
-    e.preventDefault();
-    return submit(async () => {
-      await apiFetch('/notifications/mailboxes', {
-        method: 'POST',
-        body: JSON.stringify({ provider: mbProvider, mailbox_address: mbAddress }),
-      });
-      setMbAddress('');
-      await mailboxesQuery.refetch();
-    });
-  };
-
-  const handleRecover = (ticketId: string) =>
-    submit(async () => {
-      await apiFetch(`/audit-logs/recover/${ticketId}`, { method: 'POST' });
-      await auditQuery.refetch();
-      await queryClient.invalidateQueries({ queryKey: ['tickets'] });
-    });
+  const Panel = tab && PANELS[tab];
 
   return (
     <div ref={animRef} className="page-canvas">
       <div className="set-anim" style={{ marginBottom: '18px' }}>
-        <h1 style={{ fontSize: '23px', fontWeight: 700 }}>System Settings & Logs</h1>
+        <h1 style={{ fontSize: '23px', fontWeight: 700 }}>Settings</h1>
         <p style={{ fontSize: '13px', color: 'var(--text-subtle)' }}>
           Rarely changed workspace defaults: workflow statuses, custom roles, source mailboxes, and audit/email history.
         </p>
@@ -174,188 +47,452 @@ export const SettingsAndLogsPage: React.FC = () => {
 
       <div className="set-anim" style={{ display: 'flex', gap: '8px', marginBottom: '16px', flexWrap: 'wrap' }}>
         {tabs.map(({ key, label, icon: Icon }) => (
-          <button key={key} type="button" onClick={() => { setTab(key); setError(''); }} className={tab === key ? 'btn-primary' : 'btn-secondary'}>
+          <button key={key} type="button" onClick={() => setTab(key)} className={tab === key ? 'btn-primary' : 'btn-secondary'}>
             <Icon size={14} /> {label}
           </button>
         ))}
       </div>
 
-      {tabs.length === 0 && <p style={{ fontSize: '13px' }}>Your role has no access to any settings.</p>}
-      <div style={{ marginBottom: error ? '14px' : 0 }}>
-        <FormError message={error} />
-      </div>
-
-      {tab === 'statuses' && (
-        <div className="set-anim" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-          <form onSubmit={handleAddStatus} className="ops-card" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-            <div style={{ display: 'grid', gridTemplateColumns: '1.3fr 1.2fr 120px auto', gap: '10px' }}>
-              <input type="text" required value={stName} onChange={(e) => setStName(e.target.value)} placeholder="Status Name (e.g. QA Review)" style={{ height: '34px', padding: '0 8px' }} />
-              <input type="text" value={stClientLabel} onChange={(e) => setStClientLabel(e.target.value)} placeholder="Client Label" style={{ height: '34px', padding: '0 8px' }} />
-              <input type="number" min={1} value={stAutoHours} onChange={(e) => setStAutoHours(e.target.value)} placeholder="Auto-close (h)" style={{ height: '34px', padding: '0 8px' }} />
-              <button type="submit" disabled={submitting} className="btn-primary"><Plus size={14} /> Add Status</button>
-            </div>
-            <div style={{ display: 'flex', gap: '18px', fontSize: '12px' }}>
-              <label style={{ display: 'flex', gap: '6px', alignItems: 'center' }}><input type="checkbox" checked={stClosed} onChange={(e) => setStClosed(e.target.checked)} /> Closed</label>
-              <label style={{ display: 'flex', gap: '6px', alignItems: 'center' }}><input type="checkbox" checked={stAging} onChange={(e) => setStAging(e.target.checked)} /> Aging Active</label>
-              <label style={{ display: 'flex', gap: '6px', alignItems: 'center' }}><input type="checkbox" checked={stRemarks} onChange={(e) => setStRemarks(e.target.checked)} /> Require Remarks</label>
-            </div>
-          </form>
-
-          <div className="ops-card" style={{ padding: 0 }}>
-            <table className="ops-table">
-              <thead><tr><th>Name</th><th>Client Label</th><th>Closed</th><th>Aging</th><th>Remarks Req</th><th>Auto-Close</th></tr></thead>
-              <tbody>
-                <TableNote colSpan={6} query={statusesQuery} isEmpty={!statusesQuery.data?.data.length} empty="No statuses yet." />
-                {(statusesQuery.data?.data || []).map((s) => (
-                  <tr key={s.id}>
-                    <td style={{ fontWeight: 600 }}>{s.name}</td>
-                    <td>{s.client_label}</td>
-                    <td>{s.is_closed ? 'Yes' : 'No'}</td>
-                    <td>{s.is_aging ? 'Yes' : 'No'}</td>
-                    <td>{s.requires_remarks ? 'Yes' : 'No'}</td>
-                    <td className="font-mono" style={{ fontSize: '11.5px' }}>{s.auto_close_hours ? `${s.auto_close_hours}h` : '—'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {tab === 'roles' && (
-        <div className="set-anim" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-          <form onSubmit={handleCreateRole} className="ops-card" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 90px', gap: '10px' }}>
-              <input type="text" required value={rSlug} onChange={(e) => setRSlug(e.target.value)} placeholder="Slug (e.g. qa_lead)" style={{ height: '34px', padding: '0 8px' }} />
-              <input type="text" required value={rName} onChange={(e) => setRName(e.target.value)} placeholder="Display Name" style={{ height: '34px', padding: '0 8px' }} />
-              <select value={rArchetype} onChange={(e) => setRArchetype(e.target.value as any)} style={{ height: '34px', padding: '0 8px' }}>
-                <option value="developer">Dashboard: Developer</option>
-                <option value="business_support">Dashboard: Business Support</option>
-                <option value="admin">Dashboard: Admin</option>
-                <option value="client">Dashboard: Client</option>
-              </select>
-              <input type="number" min={1} max={99} value={rRank} onChange={(e) => setRRank(Number(e.target.value))} style={{ height: '34px', padding: '0 8px' }} />
-            </div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', fontSize: '11.5px', maxHeight: '130px', overflowY: 'auto', padding: '8px', borderRadius: '6px', backgroundColor: 'var(--bg-card-subtle)' }}>
-              <FormError message={permsQuery.error?.message} />
-              {(permsQuery.data?.data || []).map((p) => (
-                <label key={p.id} style={{ display: 'flex', alignItems: 'center', gap: '5px', width: '215px' }}>
-                  <input type="checkbox" checked={rPerms.includes(p.key)} onChange={() => setRPerms((prev) => (prev.includes(p.key) ? prev.filter((k) => k !== p.key) : [...prev, p.key]))} />
-                  <span className="font-mono">{p.key}</span>
-                </label>
-              ))}
-            </div>
-            <button type="submit" disabled={submitting} className="btn-primary" style={{ alignSelf: 'flex-end' }}>Create Custom Role</button>
-          </form>
-
-          <div className="ops-card" style={{ padding: 0 }}>
-            <table className="ops-table">
-              <thead><tr><th>Role</th><th>Portal View</th><th>Rank</th><th>Permissions</th></tr></thead>
-              <tbody>
-                <TableNote colSpan={4} query={rolesQuery} isEmpty={!rolesQuery.data?.data.length} empty="No roles yet." />
-                {(rolesQuery.data?.data || []).map((r) => (
-                  <tr key={r.id}>
-                    <td><strong>{r.name}</strong></td>
-                    <td><span className="badge badge-progress">{r.dashboard_archetype}</span></td>
-                    <td className="font-mono">{r.hierarchy_rank}</td>
-                    <td>{r.permissions.length}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {tab === 'mailboxes' && (
-        <div className="ops-card set-anim" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          <form onSubmit={handleSaveMailbox} style={{ display: 'grid', gridTemplateColumns: '1.5fr 1fr auto', gap: '10px' }}>
-            <input type="email" required value={mbAddress} onChange={(e) => setMbAddress(e.target.value)} placeholder="support@company.com" style={{ height: '34px', padding: '0 10px' }} />
-            <select value={mbProvider} onChange={(e) => setMbProvider(e.target.value)} style={{ height: '34px', padding: '0 8px' }}>
-              <option value="gmail_oauth">Google Workspace / Gmail</option>
-              <option value="ms_graph">Microsoft 365</option>
-              <option value="webhook">Inbound Webhook</option>
-            </select>
-            <button type="submit" disabled={submitting} className="btn-primary">Save Mailbox</button>
-          </form>
-          <table className="ops-table">
-            <thead><tr><th>Mailbox</th><th>Provider</th><th>Status</th></tr></thead>
-            <tbody>
-              <TableNote colSpan={3} query={mailboxesQuery} isEmpty={!mailboxesQuery.data?.data.length} empty="No mailboxes yet." />
-              {(mailboxesQuery.data?.data || []).map((m) => (
-                <tr key={m.id}><td className="font-mono">{m.mailbox_address}</td><td>{m.provider}</td><td><span className="badge badge-resolved">{m.last_sync_status}</span></td></tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      {tab === 'logs' && (
-        <div className="set-anim" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <div style={{ fontWeight: 700, fontSize: '14px' }}>{canViewAudit ? 'Recent Audit Events & Soft-Delete Recovery' : 'Logs'}</div>
-            <div style={{ display: 'flex', gap: '8px' }}>
-              <button type="button" onClick={() => { if (canViewAudit) auditQuery.refetch(); if (canViewEmailLog) emailLogsQuery.refetch(); }} className="btn-secondary"><RefreshCw size={13} /> Refresh</button>
-              {canViewAudit && <DownloadButton path="/audit-logs/export.csv" fileName="opsdesk-audit-log.csv" label="CSV" />}
-            </div>
-          </div>
-          {canViewAudit && (
-            <>
-              <form onSubmit={(e) => { e.preventDefault(); setAuditFilter(auditDraft); }} style={{ display: 'flex', gap: '8px' }}>
-                <input type="search" aria-label="Search audit log" value={auditDraft.search} onChange={(e) => setAuditDraft({ ...auditDraft, search: e.target.value })} placeholder="Search user, action or details" style={{ flex: 1, height: '34px', padding: '0 10px' }} />
-                <input type="text" aria-label="Trace ticket IDs" value={auditDraft.ids} onChange={(e) => setAuditDraft({ ...auditDraft, ids: e.target.value })} placeholder="Trace ticket IDs (e.g. 101, 102)" style={{ width: '240px', height: '34px', padding: '0 10px' }} />
-                <button type="submit" className="btn-primary">Search</button>
-              </form>
-              <div className="ops-card" style={{ padding: 0 }}>
-                <table className="ops-table">
-                  <thead><tr><th>Time</th><th>User</th><th>Action</th><th>Details</th><th></th></tr></thead>
-                  <tbody>
-                    <TableNote colSpan={5} query={auditQuery} isEmpty={!auditQuery.data?.data.length} empty="No matching events." />
-                    {(auditQuery.data?.data || []).map((r) => (
-                      <tr key={r.id}>
-                        <td style={{ fontSize: '12px', whiteSpace: 'nowrap' }}>{new Date(r.created_at).toLocaleString()}</td>
-                        <td>{r.actor_name}</td>
-                        <td><span className="badge badge-progress">{r.action}</span></td>
-                        <td>{r.what_changed}</td>
-                        <td>
-                          {r.can_recover && r.ticket_id && hasPermission('audit:recover') && (
-                            <button type="button" disabled={submitting} onClick={() => handleRecover(r.ticket_id!)} className="btn-primary" style={{ padding: '3px 9px', fontSize: '11.5px' }}>
-                              <RotateCcw size={12} /> Recover
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </>
-          )}
-
-          {canViewEmailLog && (
-            <>
-              <div style={{ fontWeight: 700, fontSize: '14px' }}>Email Delivery Log</div>
-              <div className="ops-card" style={{ padding: 0 }}>
-                <table className="ops-table">
-                  <thead><tr><th>Time</th><th>Event</th><th>To</th><th>Subject</th><th>Status</th></tr></thead>
-                  <tbody>
-                    <TableNote colSpan={5} query={emailLogsQuery} isEmpty={!emailLogsQuery.data?.data.length} empty="No emails yet." />
-                    {(emailLogsQuery.data?.data || []).slice(0, 10).map((e) => (
-                      <tr key={e.id}>
-                        <td style={{ fontSize: '12px' }}>{new Date(e.created_at).toLocaleString()}</td>
-                        <td className="font-mono" style={{ fontSize: '11.5px' }}>{e.event_type}</td>
-                        <td style={{ fontSize: '12px' }}>{e.to_emails.join(', ')}</td>
-                        <td>{e.subject}</td>
-                        <td><span className="badge badge-resolved">{e.status}</span></td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </>
-          )}
-        </div>
-      )}
+      {Panel ? <div className="set-anim"><Panel /></div> : <p style={{ fontSize: '13px' }}>Your role has no access to any settings.</p>}
     </div>
   );
 };
+
+function StatusesPanel() {
+  const queryClient = useQueryClient();
+  const { submit, submitting, error } = useSubmit();
+  const [editing, setEditing] = useState<WorkflowStatusItem | 'new' | null>(null);
+  const query = useQuery({
+    queryKey: ['statuses', 'global'],
+    queryFn: () => apiFetch<{ data: WorkflowStatusItem[] }>('/statuses?include_archived=true'),
+  });
+  const statuses = query.data?.data || [];
+  const list = usePagedList(statuses, (s) => `${s.name} ${s.client_label} ${s.status}`);
+
+  const refresh = async () => {
+    await Promise.all(['statuses', 'ticket-schema'].map((key) => queryClient.invalidateQueries({ queryKey: [key] })));
+    await refreshTicketData(queryClient);
+  };
+
+  const toggleArchived = (s: WorkflowStatusItem) =>
+    submit(async () => {
+      await apiFetch(`/statuses/${s.id}`, { method: 'PATCH', body: JSON.stringify({ status: s.status === 'active' ? 'archived' : 'active' }) });
+      await refresh();
+    });
+
+  return (
+    <div style={column}>
+      <FormError message={error} />
+      <ListControls list={list} placeholder="Search statuses">
+        <button type="button" className="btn-primary" onClick={() => setEditing('new')}><Plus size={14} /> Add Status</button>
+      </ListControls>
+      <div className="ops-card" style={{ padding: 0 }}>
+        <table className="ops-table">
+          <thead><tr><th>Name</th><th>Client Label</th><th>Closed</th><th>Aging</th><th>Remarks</th><th>Deadline</th><th>Moves On</th><th></th></tr></thead>
+          <tbody>
+            <TableNote colSpan={8} query={query} isEmpty={list.visible.length === 0} empty="No matching statuses." />
+            {list.visible.map((s) => (
+              <tr key={s.id} style={{ opacity: s.status === 'active' ? 1 : 0.55 }}>
+                <td style={{ fontWeight: 600 }}>{s.name}{s.status === 'active' ? '' : ' (archived)'}</td>
+                <td>{s.client_label}</td>
+                <td>{yesNo(s.is_closed)}</td>
+                <td>{yesNo(s.is_aging)}</td>
+                <td>{s.requires_remarks ? 'Required' : '—'}</td>
+                <td>{s.requires_deadline ? 'Required' : '—'}</td>
+                <td>{s.auto_close_hours ? `${s.auto_target_status_name} after ${s.auto_close_hours}h` : '—'}</td>
+                <td>
+                  <div style={{ display: 'flex', gap: '6px' }}>
+                    <button type="button" className="btn-secondary" style={smallButton} onClick={() => setEditing(s)}>Edit</button>
+                    <button type="button" disabled={submitting} className="btn-secondary" style={smallButton} onClick={() => toggleArchived(s)}>
+                      {s.status === 'active' ? 'Archive' : 'Restore'}
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {editing && (
+        <StatusModal
+          status={editing === 'new' ? undefined : editing}
+          statuses={statuses}
+          onClose={() => setEditing(null)}
+          onSaved={async () => {
+            await refresh();
+            setEditing(null);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function RolesPanel() {
+  const queryClient = useQueryClient();
+  const { refreshUser } = useAuth();
+  const { labelOf } = useOptions();
+  const [editing, setEditing] = useState<RoleRow | 'new' | null>(null);
+  const query = useQuery({ queryKey: ['rbac-roles'], queryFn: () => apiFetch<{ data: RoleRow[] }>('/rbac/roles') });
+  const permissions = useQuery({ queryKey: ['rbac-perms'], queryFn: () => apiFetch<{ data: PermissionRow[] }>('/rbac/permissions') });
+  const list = usePagedList(query.data?.data || [], (r) => `${r.name} ${r.slug} ${labelOf('archetypes', r.dashboard_archetype)}`);
+
+  return (
+    <div style={column}>
+      <FormError message={permissions.error?.message} />
+      <ListControls list={list} placeholder="Search roles">
+        <button type="button" className="btn-primary" disabled={!permissions.data} onClick={() => setEditing('new')}><Plus size={14} /> Create Role</button>
+      </ListControls>
+      <div className="ops-card" style={{ padding: 0 }}>
+        <table className="ops-table">
+          <thead><tr><th>Role</th><th>Dashboard</th><th>Rank</th><th>Permissions</th><th>Status</th><th></th></tr></thead>
+          <tbody>
+            <TableNote colSpan={6} query={query} isEmpty={list.visible.length === 0} empty="No matching roles." />
+            {list.visible.map((r) => (
+              <tr key={r.id}>
+                <td>
+                  <strong>{r.name}</strong>
+                  {r.description && <div style={{ fontSize: '11.5px', color: 'var(--text-subtle)' }}>{r.description}</div>}
+                </td>
+                <td><span className="badge badge-progress">{labelOf('archetypes', r.dashboard_archetype)}</span></td>
+                <td className="font-mono">{r.hierarchy_rank}</td>
+                <td>{r.permissions.length}</td>
+                <td>{r.is_active ? 'Active' : 'Inactive'}</td>
+                <td>
+                  <button type="button" className="btn-secondary" style={smallButton} disabled={!permissions.data} onClick={() => setEditing(r)}>
+                    {r.can_manage ? 'Edit' : 'View'}
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {editing && (
+        <RoleModal
+          role={editing === 'new' ? undefined : editing}
+          permissions={permissions.data?.data || []}
+          onClose={() => setEditing(null)}
+          onSaved={async () => {
+            await Promise.all(['rbac-roles', 'rbac-users'].map((key) => queryClient.invalidateQueries({ queryKey: [key] })));
+            await refreshUser();
+            setEditing(null);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function MailboxesPanel() {
+  const { submit, submitting, error } = useSubmit();
+  const [editing, setEditing] = useState<MailboxRow | 'new' | null>(null);
+  const providers = useQuery({
+    queryKey: ['mailbox-providers'],
+    queryFn: () =>
+      apiFetch<{ polling_enabled: boolean; default_interval_seconds: number; data: MailboxProvider[] }>('/notifications/mailbox-providers'),
+  });
+  const query = useQuery({
+    queryKey: ['mailboxes'],
+    queryFn: () => apiFetch<{ data: MailboxRow[] }>('/notifications/mailboxes'),
+    // Follow a requested sync closely, otherwise just keep the status fresh
+    refetchInterval: (q) => (q.state.data?.data.some((m) => m.sync_pending) ? 2_000 : 30_000),
+  });
+  const projects = useQuery({ queryKey: ['projects'], queryFn: () => apiFetch<{ data: ProjectItem[] }>('/projects') });
+  const list = usePagedList(query.data?.data || [], (m) => `${m.mailbox_address} ${m.provider_label} ${m.sync_status_label}`);
+  const pollingEnabled = providers.data?.polling_enabled ?? true;
+
+  const syncNow = (m: MailboxRow) =>
+    submit(async () => {
+      await apiFetch(`/notifications/mailboxes/${m.id}/sync`, { method: 'POST' });
+      await query.refetch();
+    });
+
+  return (
+    <div style={column}>
+      <FormError message={error || providers.error?.message} />
+      {!pollingEnabled && <FormError message="Mailbox polling is switched off on this server. Only the inbound webhook works." />}
+      <ListControls list={list} placeholder="Search mailboxes">
+        <button type="button" className="btn-primary" disabled={!providers.data} onClick={() => setEditing('new')}><Plus size={14} /> Connect Mailbox</button>
+      </ListControls>
+      <div className="ops-card" style={{ padding: 0 }}>
+        <table className="ops-table">
+          <thead><tr><th>Mailbox</th><th>Provider</th><th>Project</th><th>Status</th><th>Last Check</th><th>New Emails</th><th></th></tr></thead>
+          <tbody>
+            <TableNote colSpan={7} query={query} isEmpty={list.visible.length === 0} empty="No mailboxes yet." />
+            {list.visible.map((m) => (
+              <tr key={m.id}>
+                <td className="font-mono">{m.mailbox_address}</td>
+                <td>{m.provider_label}</td>
+                <td>{projects.data?.data.find((p) => p.id === m.project_id)?.name ?? 'Per email'}</td>
+                <td>
+                  <span className={`badge ${!m.is_active ? 'badge-medium' : m.last_sync_status === 'error' ? 'badge-critical' : m.last_sync_status === 'ok' || !m.is_polled ? 'badge-resolved' : 'badge-medium'}`}>
+                    {!m.is_active ? 'Paused' : m.sync_pending ? 'Syncing...' : m.is_polled ? m.sync_status_label : 'Receives by webhook'}
+                  </span>
+                  {m.last_error && <div role="alert" style={{ fontSize: '11.5px', color: 'var(--urgent-text)', marginTop: '4px', maxWidth: '320px' }}>{m.last_error}</div>}
+                </td>
+                <td style={{ fontSize: '12px' }}>
+                  {when(m.last_sync_at)}
+                  {m.last_sync_status === 'error' && m.last_success_at && <div style={{ color: 'var(--text-subtle)' }}>Last success: {when(m.last_success_at)}</div>}
+                </td>
+                <td>{m.is_polled ? m.last_sync_count : '—'}</td>
+                <td>
+                  <div style={{ display: 'flex', gap: '6px' }}>
+                    {m.is_polled && (
+                      <button type="button" className="btn-secondary" style={smallButton} disabled={submitting || !m.is_active || m.sync_pending || !pollingEnabled} onClick={() => syncNow(m)}>
+                        <RefreshCw size={12} /> Sync Now
+                      </button>
+                    )}
+                    <button type="button" className="btn-secondary" style={smallButton} disabled={!providers.data} onClick={() => setEditing(m)}>Edit</button>
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {editing && providers.data && (
+        <MailboxModal
+          mailbox={editing === 'new' ? undefined : editing}
+          providers={providers.data.data}
+          defaultInterval={providers.data.default_interval_seconds}
+          pollingEnabled={pollingEnabled}
+          projects={projects.data?.data || []}
+          onClose={() => setEditing(null)}
+          onSaved={async () => {
+            await query.refetch();
+            setEditing(null);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function LogsPanel() {
+  const { hasPermission } = useAuth();
+  return (
+    <div style={{ ...column, gap: '24px' }}>
+      {hasPermission('audit:view') && <AuditLog />}
+      {hasPermission('email_log:view') && <EmailLog />}
+    </div>
+  );
+}
+
+interface AuditRow {
+  id: string;
+  ticket_id?: string | null;
+  actor_name: string;
+  action: string;
+  what_changed: string;
+  can_recover: boolean;
+  created_at: string;
+}
+
+const NO_AUDIT_FILTER = { search: '', ids: '', project_id: '', action: '', date_from: '', date_to: '' };
+
+const toQuery = (values: Record<string, string>) => new URLSearchParams(Object.entries(values).filter(([, v]) => v)).toString();
+
+function AuditLog() {
+  const { hasPermission } = useAuth();
+  const queryClient = useQueryClient();
+  const { submit, submitting, error } = useSubmit();
+  const [filter, setFilter] = useState(NO_AUDIT_FILTER);
+  const [page, setPage] = useState(1);
+  const [verdict, setVerdict] = useState('');
+  const settled = useDebounced(filter);
+  const change = (patch: Partial<typeof filter>) => {
+    setFilter({ ...filter, ...patch });
+    setPage(1);
+  };
+
+  const query = useQuery({
+    queryKey: ['audit-logs', settled, page],
+    queryFn: () => apiFetch<{ data: AuditRow[]; total: number }>(`/audit-logs?${toQuery({ ...settled, page: String(page), page_size: String(PAGE_SIZE) })}`),
+  });
+  const actions = useQuery({ queryKey: ['audit-actions'], queryFn: () => apiFetch<{ data: string[] }>('/audit-logs/actions') });
+  const projects = useQuery({ queryKey: ['projects'], queryFn: () => apiFetch<{ data: ProjectItem[] }>('/projects') });
+  const rows = query.data?.data || [];
+  const total = query.data?.total ?? 0;
+
+  const recover = (ticketId: string) =>
+    submit(async () => {
+      await apiFetch(`/audit-logs/recover/${ticketId}`, { method: 'POST' });
+      await query.refetch();
+      await refreshTicketData(queryClient);
+    });
+
+  const verify = () =>
+    submit(async () => {
+      setVerdict('');
+      const res = await apiFetch<{ verified: boolean; records_audited: number }>('/audit-logs/verify');
+      if (!res.verified) throw new Error('The audit log was changed outside the application. Check the server logs and your backups.');
+      setVerdict(`✓ All ${res.records_audited} entries are intact.`);
+    });
+
+  return (
+    <section style={column}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+        <h2 style={{ fontWeight: 700, fontSize: '14px' }}>Audit Events & Ticket Recovery</h2>
+        <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+          {verdict && <span role="status" style={{ fontSize: '12px', color: 'var(--resolved-text)' }}>{verdict}</span>}
+          <button type="button" onClick={verify} disabled={submitting} className="btn-secondary"><ShieldCheck size={13} /> Verify integrity</button>
+          <button type="button" onClick={() => query.refetch()} className="btn-secondary"><RefreshCw size={13} /> Refresh</button>
+          <DownloadButton path="/audit-logs/export.csv" fileName="opsdesk-audit-log.csv" label="CSV" />
+        </div>
+      </div>
+      <FormError message={error} />
+      <div className="ops-form-grid" style={{ alignItems: 'end' }}>
+        <label className="ops-field"><span>Search</span><input type="search" value={filter.search} onChange={(e) => change({ search: e.target.value })} placeholder="User, action or details" /></label>
+        <label className="ops-field"><span>Ticket serial numbers</span><input value={filter.ids} onChange={(e) => change({ ids: e.target.value })} placeholder="101, 102" /></label>
+        <label className="ops-field">
+          <span>Project</span>
+          <select value={filter.project_id} onChange={(e) => change({ project_id: e.target.value })}>
+            <option value="">All projects</option>
+            {(projects.data?.data || []).map((p) => <option key={p.id} value={p.id}>{p.name} ({p.code})</option>)}
+          </select>
+        </label>
+        <label className="ops-field">
+          <span>Action</span>
+          <select value={filter.action} onChange={(e) => change({ action: e.target.value })}>
+            <option value="">All actions</option>
+            {(actions.data?.data || []).map((a) => <option key={a} value={a}>{a}</option>)}
+          </select>
+        </label>
+        <label className="ops-field"><span>From</span><input type="date" value={filter.date_from} onChange={(e) => change({ date_from: e.target.value })} /></label>
+        <label className="ops-field"><span>To</span><input type="date" value={filter.date_to} onChange={(e) => change({ date_to: e.target.value })} /></label>
+      </div>
+      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+        <Pager page={page} pages={Math.max(1, Math.ceil(total / PAGE_SIZE))} total={total} onPage={setPage} />
+        <button type="button" className="btn-secondary" style={smallButton} onClick={() => change(NO_AUDIT_FILTER)}>Clear filters</button>
+      </div>
+      <div className="ops-card" style={{ padding: 0 }}>
+        <table className="ops-table">
+          <thead><tr><th>Time</th><th>User</th><th>Action</th><th>Details</th><th></th></tr></thead>
+          <tbody>
+            <TableNote colSpan={5} query={query} isEmpty={rows.length === 0} empty="No matching events." />
+            {rows.map((r) => (
+              <tr key={r.id}>
+                <td style={{ fontSize: '12px', whiteSpace: 'nowrap' }}>{when(r.created_at)}</td>
+                <td>{r.actor_name}</td>
+                <td><span className="badge badge-progress">{r.action}</span></td>
+                <td>{r.what_changed}</td>
+                <td>
+                  {r.can_recover && r.ticket_id && hasPermission('audit:recover') && (
+                    <button type="button" disabled={submitting} onClick={() => recover(r.ticket_id!)} className="btn-primary" style={smallButton}>
+                      <RotateCcw size={12} /> Recover
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+interface EmailLogRow {
+  id: string;
+  event_type: string;
+  to_emails: string[];
+  subject: string;
+  status: string;
+  error_message: string | null;
+  can_retry: boolean;
+  created_at: string;
+}
+
+function EmailLog() {
+  const { user, hasPermission } = useAuth();
+  const { submit, submitting, error } = useSubmit();
+  const [search, setSearch] = useState('');
+  const [status, setStatus] = useState('');
+  const [page, setPage] = useState(1);
+  const [testAddress, setTestAddress] = useState(user?.email ?? '');
+  const [msg, setMsg] = useState('');
+  const settled = useDebounced(search);
+  const canSend = hasPermission('email_route:manage');
+
+  const query = useQuery({
+    queryKey: ['email-logs', settled, status, page],
+    queryFn: () =>
+      apiFetch<{ data: EmailLogRow[]; total: number; statuses: string[] }>(
+        `/notifications/email-logs?${toQuery({ search: settled, status_filter: status, page: String(page), limit: String(PAGE_SIZE) })}`
+      ),
+  });
+  const rows = query.data?.data || [];
+  const total = query.data?.total ?? 0;
+
+  const retry = (row: EmailLogRow) =>
+    submit(async () => {
+      setMsg('');
+      const res = await apiFetch<{ delivery_status: string }>(`/notifications/email-logs/${row.id}/retry`, { method: 'POST' });
+      await query.refetch();
+      setMsg(`Email to ${row.to_emails.join(', ')}: ${res.delivery_status}.`);
+    });
+
+  const sendTest = (e: React.FormEvent) => {
+    e.preventDefault();
+    return submit(async () => {
+      setMsg('');
+      const res = await apiFetch<{ delivery_status: string; error: string | null }>('/notifications/test-email', {
+        method: 'POST',
+        body: JSON.stringify({ to_email: testAddress.trim() }),
+      });
+      await query.refetch();
+      if (res.error) throw new Error(`Test email ${res.delivery_status}: ${res.error}`);
+      setMsg(`Test email: ${res.delivery_status}.`);
+    });
+  };
+
+  return (
+    <section style={column}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+        <h2 style={{ fontWeight: 700, fontSize: '14px' }}>Email Delivery Log</h2>
+        {canSend && (
+          <form onSubmit={sendTest} style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            <input type="email" required aria-label="Send a test email to" value={testAddress} onChange={(e) => setTestAddress(e.target.value)} style={{ height: '34px', padding: '0 10px' }} />
+            <button type="submit" disabled={submitting} className="btn-secondary"><Mail size={13} /> Send test email</button>
+          </form>
+        )}
+      </div>
+      <FormError message={error} />
+      {msg && <p role="status" style={{ fontSize: '12.5px' }}>{msg}</p>}
+      <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
+        <input type="search" aria-label="Search emails" placeholder="Recipient, subject or event" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} style={{ flex: '1 1 200px', maxWidth: '340px', height: '34px', padding: '0 10px' }} />
+        <select aria-label="Delivery status" value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }} style={{ height: '34px', padding: '0 8px' }}>
+          <option value="">All statuses</option>
+          {(query.data?.statuses || []).map((s) => <option key={s} value={s}>{s}</option>)}
+        </select>
+        <Pager page={page} pages={Math.max(1, Math.ceil(total / PAGE_SIZE))} total={total} onPage={setPage} />
+      </div>
+      <div className="ops-card" style={{ padding: 0 }}>
+        <table className="ops-table">
+          <thead><tr><th>Time</th><th>Event</th><th>To</th><th>Subject</th><th>Status</th><th></th></tr></thead>
+          <tbody>
+            <TableNote colSpan={6} query={query} isEmpty={rows.length === 0} empty="No matching emails." />
+            {rows.map((e) => (
+              <tr key={e.id}>
+                <td style={{ fontSize: '12px' }}>{when(e.created_at)}</td>
+                <td className="font-mono" style={{ fontSize: '11.5px' }}>{e.event_type}</td>
+                <td style={{ fontSize: '12px' }}>{e.to_emails.join(', ')}</td>
+                <td>{e.subject}</td>
+                <td>
+                  <span className={`badge ${e.status === 'failed' ? 'badge-critical' : e.status === 'queued' ? 'badge-medium' : 'badge-resolved'}`}>{e.status}</span>
+                  {e.error_message && <div style={{ fontSize: '11px', color: 'var(--urgent-text)', marginTop: '3px' }}>{e.error_message}</div>}
+                </td>
+                <td>
+                  {canSend && e.can_retry && (
+                    <button type="button" disabled={submitting} className="btn-secondary" style={smallButton} onClick={() => retry(e)}>Send again</button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}

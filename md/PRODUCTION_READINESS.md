@@ -34,8 +34,7 @@ Setup steps are in the [README](../README.md#production-deployment).
 
 ## Known limits
 
-- Mailboxes are not polled. Incoming mail needs a gateway that calls the signed webhook.
-- These still need the API because the interface has no screen for them: editing projects, users, teams, statuses and roles after creation, and deleting email routes.
-- The interface ships as one 957 kB script (275 kB compressed).
+- Mailbox polling was tested against an IMAP server over TLS. Google and Microsoft sign-in need your own accounts and were tested only against simulated token servers.
+- The interface ships as one 1 MB script (290 kB compressed).
 - One server only: evidence files live on a local volume.
 - Security limits are listed in [SECURITY.md](../SECURITY.md#known-limits).

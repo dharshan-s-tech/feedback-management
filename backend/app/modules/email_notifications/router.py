@@ -1,19 +1,22 @@
 from __future__ import annotations
+import datetime
 import uuid
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import desc, select
+from sqlalchemy import String, cast, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import check_project_permission, get_current_user, require_permission, require_staff, scope_to_projects
 from app.core.config import settings
+from app.core.options import MAILBOX_SYNC_STATUSES
 from app.core.rate_limit import rate_limit
 from app.db.session import get_db
 from app.models import EmailDeliveryLog, EmailRoutingRule, Project, ProjectModule, SourceMailbox, User
 from app.services.audit_service import record_audit
 from app.services.email_service import SENSITIVE_EVENTS, email_dispatcher
+from app.services.mailbox_providers import CATALOGUE, available_providers, build_connection
 
 router = APIRouter(tags=["Email Management & Delivery Log"])
 
@@ -34,8 +37,10 @@ class MailboxSetupPayload(BaseModel):
     project_id: Optional[uuid.UUID] = None
     provider: str = Field("webhook", max_length=32)
     mailbox_address: EmailStr
-    polling_interval_seconds: int = Field(60, ge=15, le=3600)
+    polling_interval_seconds: Optional[int] = Field(None, ge=15, le=3600)
     is_active: bool = True
+    # Provider-specific, see GET /notifications/mailbox-providers. Leaving it out keeps the stored connection.
+    connection: Optional[Dict[str, str]] = Field(None, max_length=20)
 
 
 class TestEmailPayload(BaseModel):
@@ -159,27 +164,48 @@ async def get_provider_status(_: User = Depends(require_staff)):
     return {"status": "success", "provider": email_dispatcher.get_provider_details()}
 
 
+@router.get("/notifications/mailbox-providers")
+async def list_mailbox_providers(_: User = Depends(require_permission("email_route:manage"))):
+    return {
+        "polling_enabled": settings.MAILBOX_POLLING_ENABLED,
+        "default_interval_seconds": settings.MAILBOX_POLL_INTERVAL_SECONDS,
+        "data": [p.as_dict() for p in available_providers()],
+    }
+
+
+def _serialize_mailbox(m: SourceMailbox) -> Dict[str, Any]:
+    def iso(moment: Optional[datetime.datetime]) -> Optional[str]:
+        return moment.isoformat() if moment else None
+
+    provider = CATALOGUE.get(m.provider)
+    return {
+        "id": str(m.id),
+        "project_id": str(m.project_id) if m.project_id else None,
+        "provider": m.provider,
+        "provider_label": provider.label if provider else m.provider,
+        "is_polled": bool(provider and provider.polled),
+        "mailbox_address": m.mailbox_address,
+        "polling_interval_seconds": m.polling_interval_seconds,
+        "is_active": m.is_active,
+        "connection": m.connection,
+        "has_credentials": m.credentials_enc is not None,  # the credentials themselves are never returned
+        "last_sync_at": iso(m.last_sync_at),
+        "last_success_at": iso(m.last_success_at),
+        "last_sync_status": m.last_sync_status,
+        "sync_status_label": MAILBOX_SYNC_STATUSES.get(m.last_sync_status, m.last_sync_status),
+        "last_sync_count": m.last_sync_count,
+        "last_error": m.last_error,
+        "sync_pending": bool(m.sync_requested_at or m.sync_started_at),
+    }
+
+
 @router.get("/notifications/mailboxes")
 async def list_source_mailboxes(
     _: User = Depends(require_permission("email_route:manage")),
     db: AsyncSession = Depends(get_db),
 ):
     rows = (await db.execute(select(SourceMailbox).order_by(SourceMailbox.mailbox_address.asc()))).scalars().all()
-    return {
-        "data": [
-            {
-                "id": str(m.id),
-                "project_id": str(m.project_id) if m.project_id else None,
-                "provider": m.provider,
-                "mailbox_address": m.mailbox_address,
-                "polling_interval_seconds": m.polling_interval_seconds,
-                "is_active": m.is_active,
-                "last_sync_at": m.last_sync_at.isoformat() if m.last_sync_at else None,
-                "last_sync_status": m.last_sync_status,
-            }
-            for m in rows
-        ]
-    }
+    return {"data": [_serialize_mailbox(m) for m in rows]}
 
 
 @router.post("/notifications/mailboxes")
@@ -188,33 +214,91 @@ async def upsert_source_mailbox(
     actor: User = Depends(require_permission("email_route:manage")),
     db: AsyncSession = Depends(get_db),
 ):
+    provider = next((p for p in available_providers() if p.key == payload.provider), None)
+    if not provider:
+        raise HTTPException(status_code=400, detail="This mailbox provider is not available")
+    if payload.project_id:
+        project = await db.get(Project, payload.project_id)
+        if not project:
+            raise HTTPException(status_code=404, detail="Project not found")
+        await check_project_permission(db, actor, project, "email_route:manage")
+
     addr = payload.mailbox_address.strip().lower()
-    existing = (await db.execute(select(SourceMailbox).where(SourceMailbox.mailbox_address == addr))).scalar_one_or_none()
-    if existing:
-        existing.project_id = payload.project_id
-        existing.provider = payload.provider
-        existing.polling_interval_seconds = payload.polling_interval_seconds
-        existing.is_active = payload.is_active
-    else:
-        db.add(
-            SourceMailbox(
-                project_id=payload.project_id,
-                provider=payload.provider,
-                mailbox_address=addr,
-                polling_interval_seconds=payload.polling_interval_seconds,
-                is_active=payload.is_active,
-            )
+    mailbox = (
+        await db.execute(select(SourceMailbox).where(SourceMailbox.mailbox_address == addr).with_for_update())
+    ).scalar_one_or_none()
+    if not mailbox:
+        mailbox = SourceMailbox(
+            mailbox_address=addr,
+            provider=provider.key,
+            polling_interval_seconds=settings.MAILBOX_POLL_INTERVAL_SECONDS,
+            connection={},
         )
+        db.add(mailbox)
+
+    same_provider = mailbox.provider == provider.key
+    if payload.connection is not None or not same_provider:
+        try:
+            connection, credentials = build_connection(
+                provider,
+                payload.connection or {},
+                mailbox.connection if same_provider else None,
+                mailbox.credentials_enc if same_provider else None,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if connection != mailbox.connection or credentials != mailbox.credentials_enc:
+            if connection != mailbox.connection or not same_provider:
+                # Another server or folder: positions from the old one mean nothing there
+                mailbox.uid_validity = None
+                mailbox.last_uid = None
+            mailbox.connection = connection
+            mailbox.credentials_enc = credentials
+            mailbox.sync_started_at = None  # a run that still uses the old connection stops
+            mailbox.last_sync_status = "not_synced"
+            mailbox.last_sync_at = None
+            mailbox.last_error = None
+            mailbox.failure_count = 0
+
+    mailbox.project_id = payload.project_id
+    mailbox.provider = provider.key
+    mailbox.is_active = payload.is_active
+    if payload.polling_interval_seconds is not None:
+        mailbox.polling_interval_seconds = payload.polling_interval_seconds
     await record_audit(
         db,
         actor=actor,
         action="mailbox.configured",
         entity_type="source_mailbox",
         entity_id=addr,
-        what_changed=f"Configured source mailbox {addr} ({payload.provider})",
+        project_id=payload.project_id,
+        what_changed=f"Configured source mailbox {addr} ({provider.label})",
     )
     await db.commit()
-    return {"status": "success"}
+    return {"status": "success", "mailbox": _serialize_mailbox(mailbox)}
+
+
+@router.post(
+    "/notifications/mailboxes/{mailbox_id}/sync",
+    status_code=202,
+    dependencies=[Depends(rate_limit("mailbox_sync", lambda: settings.RATE_LIMIT_AUTH_PER_MINUTE))],
+)
+async def sync_mailbox_now(
+    mailbox_id: uuid.UUID,
+    _: User = Depends(require_permission("email_route:manage")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Asks the background worker to look at this mailbox within a few seconds."""
+    mailbox = await db.get(SourceMailbox, mailbox_id)
+    if not mailbox:
+        raise HTTPException(status_code=404, detail="Mailbox not found")
+    if not settings.MAILBOX_POLLING_ENABLED:
+        raise HTTPException(status_code=409, detail="Mailbox polling is switched off on this server")
+    if not mailbox.is_active or not mailbox.credentials_enc:
+        raise HTTPException(status_code=409, detail="This mailbox is not active or not connected")
+    mailbox.sync_requested_at = datetime.datetime.now(datetime.timezone.utc)
+    await db.commit()
+    return {"status": "accepted"}
 
 
 @router.post(
@@ -244,10 +328,20 @@ async def send_test_email(
     return {"status": "success", "error": log.error_message, "delivery_status": log.status, "log_id": str(log.id)}
 
 
+def _is_resendable(log: EmailDeliveryLog) -> bool:
+    return (
+        log.direction == "outbound"
+        and log.status != "queued"
+        and log.event_type.removeprefix("retry:") not in SENSITIVE_EVENTS
+    )
+
+
 @router.get("/notifications/email-logs")
 async def list_email_logs(
     project_id: Optional[uuid.UUID] = Query(None),
     status_filter: Optional[str] = Query(None),
+    search: Optional[str] = Query(None, max_length=200),
+    page: int = Query(1, ge=1),
     limit: int = Query(50, ge=1, le=200),
     user: User = Depends(require_permission("email_log:view")),
     db: AsyncSession = Depends(get_db),
@@ -257,8 +351,21 @@ async def list_email_logs(
         stmt = stmt.where(EmailDeliveryLog.project_id == project_id)
     if status_filter:
         stmt = stmt.where(EmailDeliveryLog.status == status_filter)
-    rows = (await db.execute(stmt.order_by(desc(EmailDeliveryLog.created_at)).limit(limit))).scalars().all()
+    if search and search.strip():
+        q = f"%{search.strip()}%"
+        stmt = stmt.where(
+            or_(
+                EmailDeliveryLog.subject.ilike(q),
+                EmailDeliveryLog.event_type.ilike(q),
+                cast(EmailDeliveryLog.to_emails, String).ilike(q),
+            )
+        )
+    total = (await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one()
+    stmt = stmt.order_by(desc(EmailDeliveryLog.created_at), EmailDeliveryLog.id).offset((page - 1) * limit).limit(limit)
+    rows = (await db.execute(stmt)).scalars().all()
     return {
+        "total": total,
+        "statuses": ["queued", "sent", "simulated", "failed", "ingested"],
         "data": [
             {
                 "id": str(r.id),
@@ -272,6 +379,7 @@ async def list_email_logs(
                 "status": r.status,
                 "error_message": r.error_message,
                 "attempts": r.attempts,
+                "can_retry": _is_resendable(r),
                 "created_at": r.created_at.isoformat(),
             }
             for r in rows

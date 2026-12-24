@@ -18,7 +18,7 @@ export interface UserProfile {
   email: string;
   initials: string;
   seniority: string;
-  availability: 'available' | 'on_break' | 'offline' | 'on_leave';
+  availability: string;
   shift: string;
   reports_to_id?: string | null;
   reports_to_name?: string | null;
@@ -38,6 +38,14 @@ export interface UserProfile {
   };
   role: RoleSummary;
   permissions: string[];
+  has_all_permissions: boolean;
+  two_factor: {
+    available: boolean;
+    enabled: boolean;
+    required: boolean;
+    setup_required: boolean;
+    recovery_codes_left: number;
+  };
   teams: Array<{ id: string; name: string; team_type: string; team_role: string }>;
 }
 
@@ -63,6 +71,7 @@ export interface ProjectModuleItem {
   visibility: 'all' | 'internal_only';
   default_team_id?: string | null;
   default_assignee_id?: string | null;
+  detail_label?: string | null;
   sort_order: number;
   status: 'active' | 'archived';
   created_at: string;
@@ -117,6 +126,7 @@ export interface TicketRow {
   };
   severity: Severity;
   source: string;
+  source_label: string;
   raised_by_perspective: string;
   subject: string;
   original_description: string;
@@ -148,6 +158,7 @@ export interface TicketRow {
     author_name: string;
     author_role_label: string;
     visibility: string;
+    visibility_label: string;
     content: string;
     is_clarification_request: boolean;
     created_at: string;
@@ -181,7 +192,14 @@ const errorDetail = (body: unknown, fallback: string): string => {
   const detail = (body as { detail?: unknown } | null)?.detail;
   if (typeof detail === 'string') return detail;
   if (Array.isArray(detail)) {
-    const messages = detail.map((d: { msg?: string }) => d?.msg?.replace(/^Value error, /, '')).filter(Boolean);
+    const messages = detail
+      .filter((d: { msg?: string }) => d?.msg)
+      .map((d: { msg: string; loc?: Array<string | number> }) => {
+        // loc is e.g. ["body", "client_label"]: name the field, or nobody knows which one is meant
+        const field = d.loc?.filter((part) => typeof part === 'string').slice(1).pop();
+        const label = field ? `${String(field).replace(/_ids?$/, '').replaceAll('_', ' ')}: ` : '';
+        return `${label.charAt(0).toUpperCase()}${label.slice(1)}${d.msg.replace(/^Value error, /, '')}`;
+      });
     if (messages.length) return messages.join('. ');
   }
   return (detail as { message?: string } | undefined)?.message || fallback;

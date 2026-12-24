@@ -1,0 +1,9 @@
+import { QueryClient } from '@tanstack/react-query';
+
+/** Everything on screen that is computed from tickets. Call after any ticket change. */
+export const refreshTicketData = (queryClient: QueryClient) =>
+  Promise.all(
+    ['tickets', 'ticket-detail', 'projects', 'bs-hub', 'survey-charts', 'meeting-notes'].map((key) =>
+      queryClient.invalidateQueries({ queryKey: [key] })
+    )
+  );

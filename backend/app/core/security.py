@@ -34,13 +34,16 @@ def get_redis() -> Redis:
     return _redis_client
 
 
+PASSWORD_MIN_DISTINCT = 4
+
+
 def _check_new_password(value: str) -> str:
     if len(value) < settings.PASSWORD_MIN_LENGTH:
         raise ValueError(f"Password must be at least {settings.PASSWORD_MIN_LENGTH} characters")
     if len(value) > 128:
         raise ValueError("Password must be at most 128 characters")
-    if len(set(value)) < 4:
-        raise ValueError("Password is too repetitive")
+    if len(set(value)) < PASSWORD_MIN_DISTINCT:
+        raise ValueError(f"Password must contain at least {PASSWORD_MIN_DISTINCT} different characters")
     return value
 
 

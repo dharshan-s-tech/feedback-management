@@ -17,6 +17,7 @@ from app.modules.evidence_vault.router import vault_path
 from app.modules.evidence_vault.scanner import ClamAVScanner, ScanVerdict
 from app.services.audit_service import record_audit
 from app.services.email_service import email_dispatcher
+from app.services.mailbox_poller import SYNC_JOB_SECONDS, sync_due_mailboxes
 
 configure_logging()
 logger = logging.getLogger("opsdesk.worker")
@@ -103,6 +104,11 @@ async def deliver_queued_emails(ctx) -> int:
         return await email_dispatcher.deliver_queued(db)
 
 
+async def poll_mailboxes(ctx) -> int:
+    """Imports new mail from every connected mailbox that is due or was asked to sync."""
+    return await sync_due_mailboxes()
+
+
 async def rescan_quarantined_evidence(ctx) -> int:
     """Scans files that were quarantined because ClamAV was unreachable at upload time."""
     released = 0
@@ -153,3 +159,5 @@ class WorkerSettings:
         cron(deliver_queued_emails, second=set(range(0, 60, settings.EMAIL_DELIVERY_INTERVAL_SECONDS)), timeout=900),
         cron(rescan_quarantined_evidence, minute=set(range(0, 60, 5)), timeout=900),
     ]
+    if settings.MAILBOX_POLLING_ENABLED:
+        cron_jobs.append(cron(poll_mailboxes, second=set(range(0, 60, 5)), timeout=SYNC_JOB_SECONDS))

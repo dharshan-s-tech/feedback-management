@@ -4,7 +4,12 @@ import { useNavigate } from 'react-router-dom';
 import { AlertTriangle, CheckCircle2, Edit3, FolderGit2, MessageSquareWarning, Save } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { useStaggerEntrance } from '../lib/motion';
+import { useOptions } from '../lib/options';
+import { refreshTicketData } from '../lib/refresh';
+import { usePagedList } from '../lib/usePagedList';
 import { useSubmit } from '../lib/useSubmit';
+import { useAuth } from '../context/AuthContext';
+import { ListControls } from '../components/ListControls';
 import { FormError, QueryCard } from '../components/Feedback';
 
 interface HubProjectCard {
@@ -28,11 +33,13 @@ interface HubProjectCard {
 
 export const BusinessSupportHubPage: React.FC = () => {
   const navigate = useNavigate();
+  const canEdit = useAuth().hasPermission('project:configure');
+  const { choices, labelOf } = useOptions();
   const queryClient = useQueryClient();
-  const [spaceFilter, setSpaceFilter] = useState<'all' | 'external' | 'internal'>('all');
+  const [spaceFilter, setSpaceFilter] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [summaryDraft, setSummaryDraft] = useState('');
-  const [statusDraft, setStatusDraft] = useState('active');
+  const [statusDraft, setStatusDraft] = useState('');
 
   const { submit, submitting, error, setError } = useSubmit();
 
@@ -41,7 +48,8 @@ export const BusinessSupportHubPage: React.FC = () => {
     queryFn: () => apiFetch<{ projects: HubProjectCard[] }>('/dashboards/business-support'),
   });
 
-  const projects = (hubQuery.data?.projects || []).filter((p) => spaceFilter === 'all' || p.space_type === spaceFilter);
+  const projects = (hubQuery.data?.projects || []).filter((p) => !spaceFilter || p.space_type === spaceFilter);
+  const list = usePagedList(projects, (p) => `${p.code} ${p.name} ${p.client_org_name ?? ''} ${labelOf('project_statuses', p.status)} ${p.teams.join(' ')}`);
   const animRef = useStaggerEntrance('.bs-card', [projects.length, spaceFilter]);
 
   const handleSaveHealth = (projectId: string) =>
@@ -51,41 +59,41 @@ export const BusinessSupportHubPage: React.FC = () => {
         body: JSON.stringify({ health_summary: summaryDraft, status: statusDraft }),
       });
       setEditingId(null);
-      await queryClient.invalidateQueries({ queryKey: ['bs-hub'] });
-      await queryClient.invalidateQueries({ queryKey: ['projects'] });
+      await refreshTicketData(queryClient);
     });
 
   return (
     <div ref={animRef} className="page-canvas">
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', marginBottom: '20px', flexWrap: 'wrap', gap: '12px' }}>
         <div>
-          <h1 style={{ fontSize: '23px', fontWeight: 700 }}>Business Support Visibility Hub</h1>
+          <h1 style={{ fontSize: '23px', fontWeight: 700 }}>Project Pulse</h1>
           <p style={{ fontSize: '13px', color: 'var(--text-subtle)' }}>
             Track all projects and dev teams in real time, translate client requirements, and publish client-ready health summaries.
           </p>
         </div>
 
         <div style={{ display: 'flex', gap: '6px' }}>
-          {(['all', 'external', 'internal'] as const).map((sp) => (
+          {[{ value: '', label: 'All' }, ...choices('space_types')].map((sp) => (
             <button
-              key={sp}
+              key={sp.value}
               type="button"
-              onClick={() => setSpaceFilter(sp)}
-              className={spaceFilter === sp ? 'btn-primary' : 'btn-secondary'}
+              onClick={() => setSpaceFilter(sp.value)}
+              className={spaceFilter === sp.value ? 'btn-primary' : 'btn-secondary'}
             >
-              {sp === 'all' ? 'All Spaces' : sp === 'external' ? 'External (Clients)' : 'Internal (Teams)'}
+              {sp.label}
             </button>
           ))}
         </div>
       </div>
 
       {!hubQuery.data && <QueryCard query={hubQuery} />}
-      {hubQuery.data && projects.length === 0 && (
+      {hubQuery.data && <ListControls list={list} placeholder="Search project, client, status or team" />}
+      {hubQuery.data && list.total === 0 && (
         <div className="ops-card" style={{ fontSize: '13px', color: 'var(--text-subtle)' }}>No projects to show.</div>
       )}
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(380px, 1fr))', gap: '16px' }}>
-        {projects.map((p) => (
+        {list.visible.map((p) => (
           <div key={p.id} className="ops-card bs-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
               <div>
@@ -95,12 +103,13 @@ export const BusinessSupportHubPage: React.FC = () => {
                     {p.space_type.toUpperCase()}
                   </span>
                   <span className={`badge ${p.status === 'at_risk' ? 'badge-critical' : 'badge-resolved'}`}>
-                    {p.status.replace('_', ' ')}
+                    {labelOf('project_statuses', p.status)}
                   </span>
                 </div>
                 <h2 style={{ fontSize: '17px', fontWeight: 700 }}>{p.name}</h2>
                 {p.client_org_name && <div style={{ fontSize: '12px', color: 'var(--text-subtle)' }}>Client: {p.client_org_name}</div>}
               </div>
+              {canEdit && (
               <button
                 type="button"
                 className="btn-secondary"
@@ -114,6 +123,7 @@ export const BusinessSupportHubPage: React.FC = () => {
               >
                 <Edit3 size={12} /> Update Status
               </button>
+              )}
             </div>
 
             {/* Metrics Row */}
@@ -141,13 +151,10 @@ export const BusinessSupportHubPage: React.FC = () => {
             {/* Editable Client Health Summary */}
             {editingId === p.id ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', padding: '10px', borderRadius: '8px', backgroundColor: 'var(--bg-card-subtle)' }}>
-                <select value={statusDraft} onChange={(e) => setStatusDraft(e.target.value)} style={{ height: '32px', padding: '0 8px' }}>
-                  <option value="active">Active</option>
-                  <option value="at_risk">At Risk</option>
-                  <option value="on_hold">On Hold</option>
-                  <option value="completed">Completed</option>
+                <select aria-label="Project status" value={statusDraft} onChange={(e) => setStatusDraft(e.target.value)} style={{ height: '32px', padding: '0 8px' }}>
+                  {choices('project_statuses').map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
                 </select>
-                <textarea rows={2} value={summaryDraft} onChange={(e) => setSummaryDraft(e.target.value)} style={{ padding: '6px 8px', fontSize: '12.5px' }} />
+                <textarea rows={2} aria-label="Status summary for the client" value={summaryDraft} onChange={(e) => setSummaryDraft(e.target.value)} style={{ padding: '6px 8px', fontSize: '12.5px' }} />
                 <FormError message={error} />
                 <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '6px' }}>
                   <button type="button" className="btn-secondary" onClick={() => setEditingId(null)}>Cancel</button>
@@ -172,6 +179,12 @@ export const BusinessSupportHubPage: React.FC = () => {
                 Open Queue →
               </button>
             </div>
+
+            {p.recent_meetings.length > 0 && (
+              <div style={{ fontSize: '12px', color: 'var(--text-subtle)' }}>
+                Recent meetings: {p.recent_meetings.map((m) => `${m.title} (${new Date(m.meeting_date).toLocaleDateString()})`).join(', ')}
+              </div>
+            )}
 
             {p.metrics.blocked > 0 && (
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11.5px', color: '#ef4444' }}>

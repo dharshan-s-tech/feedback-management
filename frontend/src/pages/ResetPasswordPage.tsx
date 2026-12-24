@@ -1,12 +1,12 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { apiFetch } from '../lib/api';
-import { useAuthConfig } from '../lib/authConfig';
+import { usePasswordRule } from '../lib/authConfig';
 
 export const ResetPasswordPage: React.FC = () => {
   // The token travels in the URL fragment, so it never reaches server logs or referrers
   const [token] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get('token') || '');
-  const minLength = useAuthConfig().data?.password_min_length ?? 10;
+  const { minLength, hint } = usePasswordRule();
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [error, setError] = useState(token ? '' : 'This reset link is incomplete. Request a new one.');
@@ -45,7 +45,7 @@ export const ResetPasswordPage: React.FC = () => {
         ) : (
           <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
             <label className="ops-label">
-              New password (min {minLength} characters)
+              New password ({hint})
               <input type="password" className="ops-input" autoComplete="new-password" required minLength={minLength} value={password} onChange={(e) => setPassword(e.target.value)} />
             </label>
             <label className="ops-label">

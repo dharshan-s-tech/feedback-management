@@ -2,6 +2,10 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { X, Plus, Paperclip, Mic, Square } from 'lucide-react';
 import { apiFetch, ProjectItem, Severity } from '../lib/api';
+import { useAuth } from '../context/AuthContext';
+import { useOptions } from '../lib/options';
+import { personLabel } from '../lib/people';
+import { refreshTicketData } from '../lib/refresh';
 import { FormError } from './Feedback';
 import { useModalEntrance, useSlideReveal } from '../lib/motion';
 
@@ -14,11 +18,11 @@ interface TicketSchemaResponse {
     can_mark_internal_only: boolean;
     can_set_deadline: boolean;
   };
-  modules: Array<{ id: string; name: string; visibility: string; description?: string }>;
+  modules: Array<{ id: string; name: string; visibility: string; description?: string; detail_label?: string | null }>;
   categories: Array<{ id: string; name: string; visibility: string; default_severity: Severity }>;
   severities: Severity[];
   assignable_teams: Array<{ id: string; name: string; team_type: string }>;
-  assignable_users: Array<{ id: string; name: string; seniority: string; role: string }>;
+  assignable_users: Array<{ id: string; name: string; username?: string | null; email: string; role: string }>;
 }
 
 interface DynamicTicketModalProps {
@@ -26,6 +30,8 @@ interface DynamicTicketModalProps {
   onClose: () => void;
   onCreated?: (ticketNumber: string) => void;
 }
+
+const NO_PROJECTS: ProjectItem[] = [];
 
 export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
   defaultProjectId,
@@ -35,16 +41,20 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
   const modalRef = useModalEntrance();
   const queryClient = useQueryClient();
 
+  const { user } = useAuth();
+  const { labelOf } = useOptions();
+  const isClient = user?.role.dashboard_archetype === 'client';
+
   const { data: projectsRes, isLoading: projectsLoading, error: projectsError } = useQuery({
     queryKey: ['projects'],
     queryFn: () => apiFetch<{ data: ProjectItem[] }>('/projects'),
   });
-  const projects = projectsRes?.data || [];
+  const projects = projectsRes?.data ?? NO_PROJECTS;
 
   const [projectId, setProjectId] = useState(defaultProjectId || '');
   const [moduleId, setModuleId] = useState('');
   const [categoryId, setCategoryId] = useState('');
-  const [severity, setSeverity] = useState<Severity>('medium');
+  const [severity, setSeverity] = useState<Severity | ''>('');
   const [subject, setSubject] = useState('');
   const [description, setDescription] = useState('');
   const [bsBrief, setBsBrief] = useState('');
@@ -52,7 +62,7 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
   const [deadlineDate, setDeadlineDate] = useState('');
   const [assignedTeamId, setAssignedTeamId] = useState('');
   const [actionOwnerId, setActionOwnerId] = useState('');
-  const [affectedOffice, setAffectedOffice] = useState('');
+  const [moduleDetail, setModuleDetail] = useState('');
   const [files, setFiles] = useState<File[]>([]);
   const [recording, setRecording] = useState(false);
   const [mediaRecorder, setMediaRecorder] = useState<MediaRecorder | null>(null);
@@ -85,13 +95,11 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
       const initCat = schema.categories[0];
       setModuleId(initMod?.id || '');
       setCategoryId(initCat?.id || '');
-      if (initCat?.default_severity) {
-        setSeverity(initCat.default_severity);
-      }
+      setSeverity(initCat?.default_severity || '');
       setIsClientVisible(
         !(initMod?.visibility === 'internal_only' || initCat?.visibility === 'internal_only')
       );
-      setAffectedOffice('');
+      setModuleDetail('');
       setAssignedTeamId('');
       setActionOwnerId('');
     }
@@ -99,7 +107,7 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
 
   const selectedModule = schema?.modules.find((m) => m.id === moduleId);
   const selectedCategory = schema?.categories.find((c) => c.id === categoryId);
-  const isSubsiteModule = /^subsites\b/i.test(selectedModule?.name || '');
+  const detailLabel = selectedModule?.detail_label;
   const forcesInternalOnly =
     selectedModule?.visibility === 'internal_only' || selectedCategory?.visibility === 'internal_only';
 
@@ -109,9 +117,7 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
     const shouldHideFromClient =
       nextMod?.visibility === 'internal_only' || selectedCategory?.visibility === 'internal_only';
     setIsClientVisible(!shouldHideFromClient);
-    if (!/^subsites\b/i.test(nextMod?.name || '')) {
-      setAffectedOffice('');
-    }
+    setModuleDetail('');
   };
 
   const handleCategoryChange = (nextCatId: string) => {
@@ -176,9 +182,7 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
             assigned_team_id: assignedTeamId || null,
             action_owner_id: actionOwnerId || null,
             custom_fields:
-              isSubsiteModule && affectedOffice.trim()
-                ? { affected_office_or_url: affectedOffice.trim() }
-                : {},
+              detailLabel && moduleDetail.trim() ? { [detailLabel]: moduleDetail.trim() } : {},
           }),
         });
         ticket = res.ticket;
@@ -199,9 +203,7 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
         }
       }
 
-      await queryClient.invalidateQueries({ queryKey: ['tickets'] });
-      await queryClient.invalidateQueries({ queryKey: ['projects'] });
-      await queryClient.invalidateQueries({ queryKey: ['bs-hub'] });
+      await refreshTicketData(queryClient);
       if (failed.length > 0) {
         setFiles(failed);
         setError(
@@ -229,11 +231,9 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
           <div>
             <h2 style={{ fontSize: '18px', fontWeight: 700 }}>
-              {schema?.form_mode === 'client' ? 'Submit Project Feedback' : 'Raise Manual Ticket'}
+              {isClient ? 'Submit Feedback' : 'Raise Ticket'}
             </h2>
-            <p style={{ fontSize: '12px', color: 'var(--text-subtle)' }}>
-              Modules, categories, and fields adapt dynamically to your role and selected project.
-            </p>
+            <p style={{ fontSize: '12px', color: 'var(--text-subtle)' }}>Fields marked * are required.</p>
           </div>
           <button aria-label="Close" onClick={onClose} type="button" style={{ background: 'none', border: 'none', cursor: 'pointer' }}>
             <X size={18} />
@@ -249,7 +249,7 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '14px', fontSize: '13px' }}>
           <div>
             <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>
-              Project ({projects.length} accessible)
+              Project *
             </label>
             <select
               value={projectId}
@@ -258,7 +258,7 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
             >
               {projects.map((p) => (
                 <option key={p.id} value={p.id}>
-                  [{p.space_type.toUpperCase()}] {p.name} ({p.code})
+                  {isClient ? '' : `[${p.space_type.toUpperCase()}] `}{p.name} ({p.code})
                 </option>
               ))}
             </select>
@@ -269,7 +269,7 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
                 <div>
                   <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>
-                    Project Module
+                    Module
                   </label>
                   <select
                     value={moduleId}
@@ -287,7 +287,7 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
 
                 <div>
                   <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>
-                    Project Category
+                    Category
                   </label>
                   <select
                     value={categoryId}
@@ -305,33 +305,33 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
 
                 <div>
                   <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>
-                    Severity
+                    Severity *
                   </label>
                   <select
+                    required
                     value={severity}
                     onChange={(e) => setSeverity(e.target.value as Severity)}
                     style={{ width: '100%', height: '36px', padding: '0 8px' }}
                   >
+                    <option value="" disabled>Select severity...</option>
                     {schema.severities.map((sev) => (
-                      <option key={sev} value={sev}>
-                        {sev.toUpperCase()}
-                      </option>
+                      <option key={sev} value={sev}>{labelOf('severities', sev)}</option>
                     ))}
                   </select>
                 </div>
               </div>
 
-              {isSubsiteModule && (
+              {detailLabel && (
                 <div>
                   <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--primary)', display: 'block', marginBottom: '4px' }}>
-                    Affected Office / State / URL *
+                    {detailLabel} *
                   </label>
                   <input
                     type="text"
                     required
-                    value={affectedOffice}
-                    onChange={(e) => setAffectedOffice(e.target.value)}
-                    placeholder="e.g. AG (A&E) Tamil Nadu — https://cag.gov.in/ae/tamil-nadu"
+                    value={moduleDetail}
+                    maxLength={500}
+                    onChange={(e) => setModuleDetail(e.target.value)}
                     style={{ width: '100%', height: '36px', padding: '0 10px' }}
                   />
                 </div>
@@ -339,21 +339,23 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
 
               <div>
                 <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>
-                  Summary / Subject
+                  Subject * (at least 3 characters)
                 </label>
                 <input
                   type="text"
                   required
+                  minLength={3}
+                  maxLength={240}
                   value={subject}
                   onChange={(e) => setSubject(e.target.value)}
-                  placeholder="Short, clear title of the observation or bug"
+                  placeholder="Short, clear title"
                   style={{ width: '100%', height: '36px', padding: '0 10px' }}
                 />
               </div>
 
               <div>
                 <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>
-                  {schema.form_mode === 'client' ? 'Observation / Issue Description' : 'Original Request / Description'}
+                  Description *
                 </label>
                 <textarea
                   required
@@ -368,13 +370,13 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
               {schema.capabilities.can_set_bs_brief && (
                 <div>
                   <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--primary)', display: 'block', marginBottom: '4px' }}>
-                    Business Support Translation for Dev Team (Optional)
+                    Brief for the developers (optional)
                   </label>
                   <textarea
                     rows={2}
                     value={bsBrief}
                     onChange={(e) => setBsBrief(e.target.value)}
-                    placeholder="Translate client pain point into clear engineering scope / acceptance criteria..."
+                    placeholder="What needs to be built or fixed, in technical terms"
                     style={{ width: '100%', padding: '8px 10px', resize: 'vertical' }}
                   />
                 </div>
@@ -413,7 +415,7 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
                           <option value="">Module Default / Unassigned</option>
                           {schema.assignable_users.map((u) => (
                             <option key={u.id} value={u.id}>
-                              {u.name} ({u.role})
+                              {personLabel(u, u.role)}
                             </option>
                           ))}
                         </select>
@@ -445,11 +447,11 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
                       checked={isClientVisible}
                       onChange={(e) => setIsClientVisible(e.target.checked)}
                     />
-                    <span>Visible in Client Portal (uncheck for internal-only engineering task)</span>
+                    <span>Visible to the client</span>
                   </label>
                   {forcesInternalOnly && !isClientVisible && (
                     <div style={{ fontSize: '11px', color: 'var(--primary)', marginTop: '3px', paddingLeft: '22px' }}>
-                      Auto-unchecked because an internal-only module or category is selected.
+                      Unchecked because the module or category is for staff only.
                     </div>
                   )}
                 </div>
@@ -459,7 +461,7 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
                 <label className="btn-secondary" style={{ cursor: 'pointer' }}>
                   <Paperclip size={14} />
-                  <span>Attach Evidence</span>
+                  <span>Attach Files</span>
                   <input
                     type="file"
                     multiple
@@ -490,7 +492,7 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
             </button>
             <button type="submit" disabled={submitting || !schema} className="btn-primary">
               <Plus size={14} />
-              <span>{submitting ? 'Submitting...' : 'Submit Ticket'}</span>
+              <span>{submitting ? 'Submitting...' : isClient ? 'Submit Feedback' : 'Submit Ticket'}</span>
             </button>
           </div>
         </form>

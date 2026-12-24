@@ -3,7 +3,7 @@ import datetime
 import uuid
 from typing import Any, List, Optional
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -102,6 +102,7 @@ class ProjectModule(Base):
     default_assignee_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
+    detail_label: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="active")  # active | archived
     created_at: Mapped[datetime.datetime] = mapped_column(
@@ -195,4 +196,19 @@ class SourceMailbox(Base):
     polling_interval_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     last_sync_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
-    last_sync_status: Mapped[str] = mapped_column(String(40), nullable=False, default="connected")
+    last_sync_status: Mapped[str] = mapped_column(
+        String(40), nullable=False, default="not_synced"
+    )  # not_synced | ok | error
+    last_success_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    last_sync_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    failure_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    # Host, port, username, ... The secret parts are encrypted in credentials_enc.
+    connection: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict, server_default="{}")
+    credentials_enc: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Position in the IMAP folder: everything up to last_uid has been handled
+    uid_validity: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    last_uid: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    sync_requested_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Set while a worker owns this mailbox; also identifies that run
+    sync_started_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)

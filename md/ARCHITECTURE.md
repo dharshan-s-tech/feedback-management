@@ -59,9 +59,13 @@ backend/app/
 │   └── ticket.py            # Ticket, TicketComment, MeetingNote, Attachment, EmailDeliveryLog, EmailRoute, SourceMailbox, AuditLog
 ├── services/
 │   ├── audit_service.py     # Cryptographic/structured audit trail writer + recovery helpers
+│   ├── mailbox_providers.py # Mailbox types and the settings each one needs
+│   ├── mailbox_client.py    # IMAP over TLS and OAuth tokens
+│   ├── mailbox_poller.py    # Scheduled and on-demand mailbox checks (run by the worker)
 │   └── email_service.py     # Pluggable email dispatcher (mock, console, SMTP/Gmail/Office365/SendGrid)
 └── modules/
     ├── auth/router.py               # Setup, registration, login, refresh, logout, profile, password, preferences
+    ├── auth/two_factor.py           # Authenticator app: enrolment, sign-in check, recovery codes
     ├── rbac/router.py               # Dynamic roles, permission catalog, user hierarchy CRUD, team rosters
     ├── projects/router.py           # Spaces/projects, exclusive taxonomies, statuses, ticket schemas, BS hub stats
     ├── tickets/router.py            # Manual ticket CRUD, bulk updates, survey charts, Excel export, comments, meetings

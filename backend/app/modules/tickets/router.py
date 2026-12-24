@@ -3,6 +3,7 @@ import asyncio
 import datetime
 import io
 import uuid
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 import openpyxl
@@ -23,6 +24,7 @@ from app.core.deps import (
     validate_assignee,
     validate_team,
 )
+from app.core.options import COMMENT_VISIBILITIES, SEVERITIES, TICKET_SOURCES, one_of
 from app.core.rate_limit import rate_limit
 from app.core.sanitizer import spreadsheet_safe
 from app.db.session import get_db
@@ -41,7 +43,12 @@ from app.models import (
 )
 from app.services.audit_service import record_audit
 from app.services.email_service import email_dispatcher
-from app.services.ticket_service import find_initial_status, generate_ticket_number, generate_ticket_token
+from app.services.ticket_service import (
+    FIELD_PERMISSIONS,
+    find_initial_status,
+    generate_ticket_number,
+    generate_ticket_token,
+)
 
 router = APIRouter(tags=["Manual Ticketing, Feedback & Meeting Notes"])
 
@@ -53,7 +60,7 @@ class TicketCreate(BaseModel):
     project_id: uuid.UUID
     module_id: Optional[uuid.UUID] = None
     category_id: Optional[uuid.UUID] = None
-    severity: str = Field("medium", pattern="^(critical|high|medium|low)$")
+    severity: str = Field("medium", pattern=one_of(SEVERITIES))
     subject: str = Field(..., min_length=3, max_length=240)
     original_description: str = Field(..., min_length=3, max_length=TEXT_LIMIT)
     bs_translated_brief: Optional[str] = Field(None, max_length=TEXT_LIMIT)
@@ -69,7 +76,7 @@ class TicketUpdate(BaseModel):
     module_id: Optional[uuid.UUID] = None
     category_id: Optional[uuid.UUID] = None
     status_id: Optional[uuid.UUID] = None
-    severity: Optional[str] = Field(None, pattern="^(critical|high|medium|low)$")
+    severity: Optional[str] = Field(None, pattern=one_of(SEVERITIES))
     subject: Optional[str] = Field(None, min_length=3, max_length=240)
     bs_translated_brief: Optional[str] = Field(None, max_length=TEXT_LIMIT)
     remarks: Optional[str] = Field(None, max_length=TEXT_LIMIT)
@@ -93,7 +100,7 @@ class BulkTicketUpdate(BaseModel):
 
 class CommentCreate(BaseModel):
     content: str = Field(..., min_length=1, max_length=TEXT_LIMIT)
-    visibility: str = Field("client_public", pattern="^(client_public|bs_internal|dev_internal)$")
+    visibility: str = Field("client_public", pattern=one_of(COMMENT_VISIBILITIES))
     is_clarification_request: bool = False
 
 
@@ -106,25 +113,56 @@ class MeetingNoteCreate(BaseModel):
     ticket_ids: List[uuid.UUID] = Field(default_factory=list)
 
 
-async def _build_filtered_ticket_stmt(
-    db: AsyncSession,
-    user: User,
-    *,
-    project_id: Optional[uuid.UUID] = None,
-    space_type: Optional[str] = None,
-    module_id: Optional[uuid.UUID] = None,
-    category_id: Optional[uuid.UUID] = None,
-    severity: Optional[str] = None,
-    status_id: Optional[uuid.UUID] = None,
-    raised_by: Optional[str] = None,
-    source: Optional[str] = None,
-    date_from: Optional[datetime.date] = None,
-    date_to: Optional[datetime.date] = None,
-    search: Optional[str] = None,
-    only_mine: bool = False,
-    only_blocked: bool = False,
-):
-    role, _ = await get_effective_role_and_permissions(db, user, project_id)
+@dataclass
+class TicketFilters:
+    """Query parameters shared by the list, the survey charts and the export, so all three show the same tickets."""
+
+    project_id: Optional[uuid.UUID] = Query(None)
+    space_type: Optional[str] = Query(None)
+    module_id: Optional[uuid.UUID] = Query(None)
+    category_id: Optional[uuid.UUID] = Query(None)
+    severity: Optional[str] = Query(None)
+    status_id: Optional[uuid.UUID] = Query(None)
+    raised_by: Optional[str] = Query(None)
+    source: Optional[str] = Query(None)
+    date_from: Optional[datetime.date] = Query(None)
+    date_to: Optional[datetime.date] = Query(None)
+    search: Optional[str] = Query(None)
+    only_mine: bool = Query(False)
+    only_blocked: bool = Query(False)
+    assigned_to_me: bool = Query(False)
+
+
+@dataclass
+class TicketSorting:
+    sort_by: str = Query(
+        "serial_no",
+        pattern="^(serial_no|project|module|category|created_at|severity|raised_by|subject|status|deadline_date)$",
+    )
+    sort_dir: str = Query("desc", pattern="^(asc|desc)$")
+
+    def clauses(self) -> List[Any]:
+        severity_rank = case(
+            *((Ticket.severity == key, rank) for rank, key in enumerate(reversed(SEVERITIES), start=1)), else_=0
+        )
+        column = {
+            "serial_no": Ticket.serial_no,
+            "project": Project.name,
+            "module": ProjectModule.name,
+            "category": ProjectCategory.name,
+            "created_at": Ticket.created_at,
+            "severity": severity_rank,
+            "raised_by": Ticket.raised_by_name,
+            "subject": Ticket.subject,
+            "status": WorkflowStatus.sort_order,
+            "deadline_date": Ticket.deadline_date,
+        }[self.sort_by]
+        primary = asc(column) if self.sort_dir == "asc" else desc(column)
+        return [primary.nullslast()] + ([] if self.sort_by == "serial_no" else [desc(Ticket.serial_no)])
+
+
+async def _build_filtered_ticket_stmt(db: AsyncSession, user: User, filters: TicketFilters):
+    role, _ = await get_effective_role_and_permissions(db, user, filters.project_id)
     proj_subq = (await get_accessible_projects_query(db, user)).with_only_columns(Project.id)
 
     stmt = (
@@ -140,32 +178,38 @@ async def _build_filtered_ticket_stmt(
     if role.dashboard_archetype == "client":
         stmt = stmt.where(Ticket.is_client_visible.is_(True), Project.space_type == "external")
 
-    if project_id:
-        stmt = stmt.where(Ticket.project_id == project_id)
-    if space_type:
-        stmt = stmt.where(Project.space_type == space_type)
-    if module_id:
-        stmt = stmt.where(Ticket.module_id == module_id)
-    if category_id:
-        stmt = stmt.where(Ticket.category_id == category_id)
-    if severity:
-        stmt = stmt.where(Ticket.severity == severity)
-    if status_id:
-        stmt = stmt.where(Ticket.status_id == status_id)
-    if raised_by:
-        stmt = stmt.where(Ticket.raised_by_name.ilike(f"%{raised_by.strip()}%"))
-    if source:
-        stmt = stmt.where(Ticket.source == source)
-    if date_from:
-        stmt = stmt.where(func.date(Ticket.created_at) >= date_from)
-    if date_to:
-        stmt = stmt.where(func.date(Ticket.created_at) <= date_to)
-    if only_mine:
+    if filters.project_id:
+        stmt = stmt.where(Ticket.project_id == filters.project_id)
+    if filters.space_type:
+        stmt = stmt.where(Project.space_type == filters.space_type)
+    if filters.module_id:
+        stmt = stmt.where(Ticket.module_id == filters.module_id)
+    if filters.category_id:
+        stmt = stmt.where(Ticket.category_id == filters.category_id)
+    if filters.severity:
+        stmt = stmt.where(Ticket.severity == filters.severity)
+    if filters.status_id and role.dashboard_archetype == "client":
+        # Clients filter by the label they see, which may cover several internal statuses
+        label = select(WorkflowStatus.client_label).where(WorkflowStatus.id == filters.status_id).scalar_subquery()
+        stmt = stmt.where(WorkflowStatus.client_label == label)
+    elif filters.status_id:
+        stmt = stmt.where(Ticket.status_id == filters.status_id)
+    if filters.raised_by:
+        stmt = stmt.where(Ticket.raised_by_name.ilike(f"%{filters.raised_by.strip()}%"))
+    if filters.source:
+        stmt = stmt.where(Ticket.source == filters.source)
+    if filters.date_from:
+        stmt = stmt.where(func.date(Ticket.created_at) >= filters.date_from)
+    if filters.date_to:
+        stmt = stmt.where(func.date(Ticket.created_at) <= filters.date_to)
+    if filters.only_mine:
         stmt = stmt.where(or_(Ticket.action_owner_id == user.id, Ticket.raised_by_id == user.id))
-    if only_blocked:
+    if filters.assigned_to_me:
+        stmt = stmt.where(Ticket.action_owner_id == user.id)
+    if filters.only_blocked:
         stmt = stmt.where(Ticket.is_blocked.is_(True))
-    if search:
-        q = f"%{search.strip()}%"
+    if filters.search:
+        q = f"%{filters.search.strip()}%"
         stmt = stmt.where(
             or_(
                 Ticket.ticket_number.ilike(q),
@@ -220,6 +264,7 @@ async def _serialize_ticket_row(
         },
         "severity": t.severity,
         "source": t.source,
+        "source_label": TICKET_SOURCES.get(t.source, t.source),
         "raised_by_perspective": t.raised_by_perspective,
         "subject": t.subject,
         "original_description": t.original_description,
@@ -252,77 +297,21 @@ async def _serialize_ticket_row(
 
 @router.get("/tickets")
 async def list_tickets(
-    project_id: Optional[uuid.UUID] = Query(None),
-    space_type: Optional[str] = Query(None),
-    module_id: Optional[uuid.UUID] = Query(None),
-    category_id: Optional[uuid.UUID] = Query(None),
-    severity: Optional[str] = Query(None),
-    status_id: Optional[uuid.UUID] = Query(None),
-    raised_by: Optional[str] = Query(None),
-    source: Optional[str] = Query(None),
-    date_from: Optional[datetime.date] = Query(None),
-    date_to: Optional[datetime.date] = Query(None),
-    search: Optional[str] = Query(None),
-    only_mine: bool = Query(False),
-    only_blocked: bool = Query(False),
-    sort_by: str = Query(
-        "serial_no",
-        pattern="^(serial_no|project|module|category|created_at|severity|raised_by|subject|status|deadline_date)$",
-    ),
-    sort_dir: str = Query("desc", pattern="^(asc|desc)$"),
+    filters: TicketFilters = Depends(),
+    sorting: TicketSorting = Depends(),
     page: int = Query(1, ge=1),
     page_size: int = Query(25, ge=1, le=200),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    stmt, role = await _build_filtered_ticket_stmt(
-        db,
-        user,
-        project_id=project_id,
-        space_type=space_type,
-        module_id=module_id,
-        category_id=category_id,
-        severity=severity,
-        status_id=status_id,
-        raised_by=raised_by,
-        source=source,
-        date_from=date_from,
-        date_to=date_to,
-        search=search,
-        only_mine=only_mine,
-        only_blocked=only_blocked,
-    )
+    stmt, role = await _build_filtered_ticket_stmt(db, user, filters)
 
     count_stmt = select(func.count()).select_from(stmt.subquery())
     total = (await db.execute(count_stmt)).scalar_one()
 
-    severity_rank = case(
-        (Ticket.severity == "critical", 4),
-        (Ticket.severity == "high", 3),
-        (Ticket.severity == "medium", 2),
-        else_=1,
-    )
-    sort_column_map = {
-        "serial_no": Ticket.serial_no,
-        "project": Project.name,
-        "module": ProjectModule.name,
-        "category": ProjectCategory.name,
-        "created_at": Ticket.created_at,
-        "severity": severity_rank,
-        "raised_by": Ticket.raised_by_name,
-        "subject": Ticket.subject,
-        "status": WorkflowStatus.sort_order,
-        "deadline_date": Ticket.deadline_date,
-    }
-    sort_col = sort_column_map.get(sort_by, Ticket.serial_no)
-    primary_order = asc(sort_col).nullslast() if sort_dir == "asc" else desc(sort_col).nullslast()
-    order_clauses = [primary_order]
-    if sort_by != "serial_no":
-        order_clauses.append(desc(Ticket.serial_no))
-
     rows = (
         await db.execute(
-            stmt.order_by(*order_clauses).offset((page - 1) * page_size).limit(page_size)
+            stmt.order_by(*sorting.clauses()).offset((page - 1) * page_size).limit(page_size)
         )
     ).all()
 
@@ -360,32 +349,14 @@ async def list_tickets(
 
 @router.get("/tickets/survey-charts")
 async def get_survey_charts(
-    project_id: Optional[uuid.UUID] = Query(None),
-    space_type: Optional[str] = Query(None),
-    module_id: Optional[uuid.UUID] = Query(None),
-    severity: Optional[str] = Query(None),
-    status_id: Optional[uuid.UUID] = Query(None),
-    raised_by: Optional[str] = Query(None),
-    date_from: Optional[datetime.date] = Query(None),
-    date_to: Optional[datetime.date] = Query(None),
+    filters: TicketFilters = Depends(),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Live Survey Charts computed directly from the active filter selection."""
-    stmt, role = await _build_filtered_ticket_stmt(
-        db,
-        user,
-        project_id=project_id,
-        space_type=space_type,
-        module_id=module_id,
-        severity=severity,
-        status_id=status_id,
-        raised_by=raised_by,
-        date_from=date_from,
-        date_to=date_to,
-    )
+    stmt, role = await _build_filtered_ticket_stmt(db, user, filters)
     is_client = role.dashboard_archetype == "client"
-    _, perms = await get_effective_role_and_permissions(db, user, project_id)
+    _, perms = await get_effective_role_and_permissions(db, user, filters.project_id)
     assert_any_permission(user, perms, "survey:view")
 
     hidden = and_(ProjectModule.visibility == "internal_only", is_client)
@@ -398,7 +369,7 @@ async def get_survey_charts(
         return [(k, n) for k, n in (await db.execute(grouped)).all()]
 
     by_module = await count_by(module_name)
-    by_severity = {"critical": 0, "high": 0, "medium": 0, "low": 0, **dict(await count_by(Ticket.severity))}
+    by_severity = {**dict.fromkeys(SEVERITIES, 0), **dict(await count_by(Ticket.severity))}
     by_status = await count_by(status_name)
     by_date = await count_by(func.date(Ticket.created_at))
 
@@ -416,28 +387,15 @@ async def get_survey_charts(
     dependencies=[Depends(rate_limit("export", lambda: settings.RATE_LIMIT_EXPORT_PER_MINUTE))],
 )
 async def export_tickets_excel(
-    project_id: Optional[uuid.UUID] = Query(None),
-    space_type: Optional[str] = Query(None),
-    module_id: Optional[uuid.UUID] = Query(None),
-    severity: Optional[str] = Query(None),
-    status_id: Optional[uuid.UUID] = Query(None),
-    search: Optional[str] = Query(None),
+    filters: TicketFilters = Depends(),
+    sorting: TicketSorting = Depends(),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    stmt, role = await _build_filtered_ticket_stmt(
-        db,
-        user,
-        project_id=project_id,
-        space_type=space_type,
-        module_id=module_id,
-        severity=severity,
-        status_id=status_id,
-        search=search,
-    )
-    _, perms = await get_effective_role_and_permissions(db, user, project_id)
+    stmt, role = await _build_filtered_ticket_stmt(db, user, filters)
+    _, perms = await get_effective_role_and_permissions(db, user, filters.project_id)
     assert_any_permission(user, perms, "export:excel")
-    rows = (await db.execute(stmt.order_by(desc(Ticket.serial_no)).limit(settings.MAX_EXPORT_ROWS))).all()
+    rows = (await db.execute(stmt.order_by(*sorting.clauses()).limit(settings.MAX_EXPORT_ROWS))).all()
     is_client = role.dashboard_archetype == "client"
 
     headers = [
@@ -671,6 +629,7 @@ async def get_ticket_detail(
             "author_name": c.author_name,
             "author_role_label": c.author_role_label,
             "visibility": c.visibility,
+            "visibility_label": COMMENT_VISIBILITIES.get(c.visibility, c.visibility),
             "content": c.content,
             "is_clarification_request": c.is_clarification_request,
             "created_at": c.created_at.isoformat(),
@@ -696,23 +655,6 @@ async def get_ticket_detail(
     return {"ticket": data}
 
 
-# Permissions that unlock each editable field; holding any one of them is enough
-_DEV_OR_TRIAGE = ("ticket:triage", "ticket:update_dev_status")
-FIELD_PERMISSIONS: Dict[str, tuple[str, ...]] = {
-    "module_id": ("ticket:triage",),
-    "category_id": ("ticket:triage",),
-    "severity": ("ticket:triage",),
-    "subject": ("ticket:triage",),
-    "assigned_team_id": ("ticket:triage", "ticket:assign"),
-    "bs_translated_brief": ("ticket:translate",),
-    "client_status_note": ("ticket:publish_client_update",),
-    "is_client_visible": ("ticket:triage", "ticket:publish_client_update"),
-    "status_id": _DEV_OR_TRIAGE,
-    "remarks": _DEV_OR_TRIAGE,
-    "deadline_date": _DEV_OR_TRIAGE,
-    "is_blocked": _DEV_OR_TRIAGE,
-    "blocker_reason": _DEV_OR_TRIAGE,
-}
 # Fields a caller may empty by sending an explicit null
 CLEARABLE_FIELDS = {"module_id", "category_id", "deadline_date", "assigned_team_id", "action_owner_id"}
 

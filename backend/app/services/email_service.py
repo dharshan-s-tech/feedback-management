@@ -72,6 +72,8 @@ class EmailDispatcher:
             kl = k.lower()
             if kl == "auto-submitted" and str(v).strip().lower() != "no":
                 return True
+            if kl == "return-path" and str(v).strip() == "<>":
+                return True  # bounce message
             if kl in ("x-opsdesk-application", "x-auto-response-suppress"):
                 return True
         return False

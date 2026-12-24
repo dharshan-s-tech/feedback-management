@@ -12,9 +12,11 @@ from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.deps import get_current_user, get_effective_role_and_permissions, validate_assignee
+from app.core.deps import get_current_user, get_effective_role_and_permissions, get_session_user, validate_assignee
+from app.core.options import AVAILABILITIES, SIGNUP_TYPES, as_list, one_of
 from app.core.rate_limit import clear_limit, enforce_limit, rate_limit
 from app.core.security import (
+    PASSWORD_MIN_DISTINCT,
     NewPassword,
     consume_refresh_jti,
     create_token,
@@ -26,6 +28,7 @@ from app.core.security import (
 )
 from app.db.session import get_db
 from app.models import Role, Team, TeamMembership, User
+from app.services import two_factor
 from app.services.audit_service import record_audit
 from app.services.email_service import email_dispatcher
 
@@ -78,6 +81,14 @@ class LoginRequest(BaseModel):
     password: str = Field(..., max_length=128)
 
 
+SecondFactorCode = Annotated[str, Field(min_length=6, max_length=40)]
+
+
+class TwoFactorLoginRequest(BaseModel):
+    challenge_token: str = Field(..., max_length=2048)
+    code: SecondFactorCode
+
+
 class InitialSetupRequest(BaseModel):
     name: str = Field(..., min_length=2, max_length=120)
     username: Optional[str] = Field(None, min_length=3, max_length=64)
@@ -100,7 +111,7 @@ class RegisterRequest(BaseModel):
     username: Optional[str] = Field(None, min_length=3, max_length=64)
     email: EmailStr
     password: NewPassword
-    account_type: str = Field("client", pattern="^(client|developer|business_support)$")
+    account_type: str = Field("client", pattern=one_of(SIGNUP_TYPES))
 
 
 class VerifyEmailRequest(BaseModel):
@@ -128,7 +139,7 @@ class ProfileUpdate(BaseModel):
     current_password: Optional[str] = Field(None, max_length=128)  # required to change the email
     initials: Optional[str] = Field(None, min_length=1, max_length=4)
     shift: Optional[str] = Field(None, min_length=1, max_length=80)
-    availability: Optional[str] = Field(None, pattern="^(available|on_break|offline|on_leave)$")
+    availability: Optional[str] = Field(None, pattern=one_of(AVAILABILITIES))
     backup_assignee_id: Optional[str] = None
     job_title: Optional[str] = Field(None, max_length=120)
     phone: Optional[str] = Field(None, max_length=40)
@@ -174,7 +185,9 @@ def _serialize_user_profile(
             "hierarchy_rank": user.role.hierarchy_rank,
         },
         "permissions": sorted(list(perms)),
+        "has_all_permissions": user.role.slug == "super_admin",
         "teams": teams,
+        "two_factor": two_factor.status_of(user),
     }
 
 
@@ -221,7 +234,7 @@ def _initials(name: str, fallback: str = "US") -> str:
     return "".join(part[0] for part in name.split()).upper()[:2] or fallback
 
 
-def _start_session(response: Response, user: User) -> str:
+def start_session(response: Response, user: User) -> str:
     """Issues access + refresh cookies bound to the user's current token version."""
     access_tok, _ = create_token(
         subject=str(user.id),
@@ -290,7 +303,14 @@ async def get_setup_status(db: AsyncSession = Depends(get_db)):
         "setup_token_required": settings.setup_token_required,
         "allow_client_signup": settings.ALLOW_PUBLIC_CLIENT_SIGNUP,
         "allow_staff_signup": settings.ALLOW_PUBLIC_STAFF_SIGNUP,
+        "signup_types": as_list({
+            key: label
+            for key, label in SIGNUP_TYPES.items()
+            if (settings.ALLOW_PUBLIC_CLIENT_SIGNUP if key == "client" else settings.ALLOW_PUBLIC_STAFF_SIGNUP)
+        }),
         "password_min_length": settings.PASSWORD_MIN_LENGTH,
+        "password_min_distinct": PASSWORD_MIN_DISTINCT,
+        "two_factor_available": settings.TWO_FACTOR_ENABLED,
     }
 
 
@@ -319,7 +339,7 @@ async def setup_initial_super_admin(
             status_code=status.HTTP_409_CONFLICT,
             detail="Workspace already initialized. Please sign in.",
         )
-    access_tok = _start_session(response, user)
+    access_tok = start_session(response, user)
     _, perms = await get_effective_role_and_permissions(db, user)
     return {
         "status": "success",
@@ -453,6 +473,7 @@ async def register_user(
         role_id=role.id,
         seniority=seniority,
         is_active=auto_active,
+        pending_approval=not auto_active,
         email_verified=not settings.email_verification_required,
         preferences={"theme": "light"},
     )
@@ -488,7 +509,7 @@ async def register_user(
             "message": f"Registration received for {user.email}. A Super Admin / Admin must approve your {role.name} account before sign-in.",
         }
 
-    access_tok = _start_session(response, user)
+    access_tok = start_session(response, user)
     _, perms = await get_effective_role_and_permissions(db, user)
     return {
         "status": "success",
@@ -534,9 +555,21 @@ async def login(payload: LoginRequest, response: Response, db: AsyncSession = De
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Account is pending Admin/Super Admin approval",
         )
-    await clear_limit("login_account", str(user.id))
+    if user.totp_enabled:
+        # Right password, but no session yet: the token only opens /login/2fa
+        challenge, _ = create_token(
+            subject=str(user.id),
+            token_type="2fa_challenge",
+            expires_delta=datetime.timedelta(minutes=settings.TWO_FACTOR_CHALLENGE_MINUTES),
+            extra_claims={"ver": user.token_version},
+        )
+        return {"status": "two_factor_required", "challenge_token": challenge}
+    return await _complete_login(db, response, user)
 
-    access_tok = _start_session(response, user)
+
+async def _complete_login(db: AsyncSession, response: Response, user: User) -> Dict[str, Any]:
+    await clear_limit("login_account", str(user.id))
+    access_tok = start_session(response, user)
     _, perms = await get_effective_role_and_permissions(db, user)
     teams = await _load_user_teams(db, user.id)
     related_names = await _load_related_user_names(db, user)
@@ -545,6 +578,41 @@ async def login(payload: LoginRequest, response: Response, db: AsyncSession = De
         "access_token": access_tok,
         "user": _serialize_user_profile(user, perms, teams, related_names),
     }
+
+
+@router.post("/login/2fa", dependencies=[_auth_limit("auth_login")])
+async def login_second_factor(payload: TwoFactorLoginRequest, response: Response, db: AsyncSession = Depends(get_db)):
+    """Second sign-in step: an authenticator code or an unused recovery code."""
+    expired = HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Your sign-in expired. Please start again.")
+    try:
+        claims = decode_token(payload.challenge_token)
+        user_id = uuid.UUID(claims["sub"])
+    except (jwt.PyJWTError, ValueError):
+        raise expired
+    if claims["type"] != "2fa_challenge":
+        raise expired
+    await enforce_limit(
+        "2fa_account", str(user_id), settings.RATE_LIMIT_LOGIN_PER_ACCOUNT, settings.LOGIN_LOCKOUT_WINDOW_SECONDS
+    )
+    user = (await db.execute(select(User).where(User.id == user_id).with_for_update())).scalar_one_or_none()
+    if not user or not user.is_active or not user.totp_enabled or claims.get("ver") != user.token_version:
+        raise expired
+
+    method = two_factor.use_code(user, payload.code)
+    if not method:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="That code is not valid")
+    if method == "recovery":
+        await record_audit(
+            db,
+            actor=user,
+            action="user.recovery_code_used",
+            entity_type="user",
+            entity_id=str(user.id),
+            what_changed=f"'{user.name}' signed in with a recovery code ({len(user.recovery_code_hashes)} left)",
+        )
+    await db.commit()
+    await clear_limit("2fa_account", str(user.id))
+    return await _complete_login(db, response, user)
 
 
 @router.post("/refresh", dependencies=[_auth_limit("auth_refresh")])
@@ -583,7 +651,7 @@ async def refresh_session(
         await db.commit()
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Refresh session revoked")
 
-    return {"status": "success", "access_token": _start_session(response, user)}
+    return {"status": "success", "access_token": start_session(response, user)}
 
 
 @router.post("/logout")
@@ -677,7 +745,7 @@ async def reset_password(payload: ResetPasswordRequest, db: AsyncSession = Depen
 
 
 @router.get("/me")
-async def get_me(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+async def get_me(user: User = Depends(get_session_user), db: AsyncSession = Depends(get_db)):
     _, perms = await get_effective_role_and_permissions(db, user)
     teams = await _load_user_teams(db, user.id)
     related_names = await _load_related_user_names(db, user)
@@ -812,7 +880,7 @@ async def update_my_profile(
     await db.commit()
     await db.refresh(user)
     if "email" in changed_fields:
-        _start_session(response, user)
+        start_session(response, user)
     _, perms = await get_effective_role_and_permissions(db, user)
     teams = await _load_user_teams(db, user.id)
     related_names = await _load_related_user_names(db, user)
@@ -847,7 +915,7 @@ async def change_my_password(
     )
     await db.commit()
     await db.refresh(user)
-    _start_session(response, user)
+    start_session(response, user)
     return {"status": "success", "message": "Password updated successfully"}
 
 
@@ -867,7 +935,7 @@ async def update_preferences(
             raise HTTPException(status_code=400, detail="Too many saved column filters")
         prefs["column_filters"] = cf
     user.preferences = prefs
-    if payload.availability in ("available", "on_break", "offline", "on_leave"):
+    if payload.availability in AVAILABILITIES:
         user.availability = payload.availability
     await db.commit()
     return {"status": "success", "preferences": user.preferences, "availability": user.availability}
