@@ -127,6 +127,17 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
     }
   };
 
+  const handleDeleteComment = async (commentId: string) => {
+    if (!ticket || !window.confirm('Delete this comment?')) return;
+    setError('');
+    try {
+      await apiFetch(`/tickets/${ticket.id}/comments/${commentId}`, { method: 'DELETE' });
+      await reload();
+    } catch (err: any) {
+      setError(err.message || 'Failed to delete comment');
+    }
+  };
+
   const handleUploadEvidence = async (file: File) => {
     if (!ticket) return;
     setError('');
@@ -346,7 +357,14 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
                           <strong>
                             {c.author_name} · <span style={{ color: 'var(--text-subtle)', fontWeight: 500 }}>{c.author_role_label}</span>
                           </strong>
-                          {!isClient && <span className="badge badge-medium" style={{ fontSize: '10px' }}>{c.visibility_label}</span>}
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                            {!isClient && <span className="badge badge-medium" style={{ fontSize: '10px' }}>{c.visibility_label}</span>}
+                            {c.can_delete && (
+                              <button type="button" onClick={() => handleDeleteComment(c.id)} aria-label={`Delete comment by ${c.author_name}`} title="Delete comment" style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--urgent-text)', padding: '2px' }}>
+                                <Trash2 size={12} />
+                              </button>
+                            )}
+                          </span>
                         </div>
                         <div style={{ fontSize: '13px', whiteSpace: 'pre-wrap' }}>{c.content}</div>
                       </div>

@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     DB_POOL_SIZE: int = Field(10, ge=1)
     DB_MAX_OVERFLOW: int = Field(10, ge=0)
     DB_POOL_RECYCLE_SECONDS: int = Field(1800, ge=30)
+    DB_POOL_TIMEOUT_SECONDS: int = Field(15, ge=1)  # how long a request waits for a free connection
+    DB_STATEMENT_TIMEOUT_MS: int = Field(30_000, ge=0)  # PostgreSQL cancels longer statements; 0 = never
 
     # Redis: same rule, REDIS_URL wins over the parts
     REDIS_URL: str = ""
@@ -47,6 +49,7 @@ class Settings(BaseSettings):
     REDIS_PORT: int = 6379
     REDIS_PASSWORD: str = ""
     REDIS_DB: int = 0
+    REDIS_TIMEOUT_SECONDS: int = Field(5, ge=1)
     # When Redis is down: True = skip rate limits / revocation checks, False = answer 503.
     # Unset means open in development and closed in production.
     REDIS_FAIL_OPEN: Optional[bool] = None
@@ -57,6 +60,8 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(60, ge=1)
     REFRESH_TOKEN_EXPIRE_DAYS: int = Field(7, ge=1)
     PASSWORD_RESET_EXPIRE_MINUTES: int = Field(30, ge=5)
+    # Each password check needs about 64 MB of memory while it runs; more than this wait their turn
+    PASSWORD_HASH_CONCURRENCY: int = Field(6, ge=1)
     PASSWORD_MIN_LENGTH: int = Field(10, ge=8, le=64)
     COOKIE_SECURE: Optional[bool] = None
     # Encrypts authenticator secrets and mailbox credentials in the database. Unset: derived from SECRET_KEY.

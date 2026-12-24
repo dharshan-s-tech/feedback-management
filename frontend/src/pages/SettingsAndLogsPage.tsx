@@ -12,7 +12,9 @@ import { usePagedList } from '../lib/usePagedList';
 import { useSubmit } from '../lib/useSubmit';
 import { DownloadButton, FormError, TableNote } from '../components/Feedback';
 import { ListControls, Pager } from '../components/ListControls';
-import { MailboxModal, MailboxProvider, MailboxRow, PermissionRow, RoleModal, StatusModal } from '../components/SettingsModals';
+import { MailboxModal, MailboxProvider, MailboxRow, RoleModal, StatusModal } from '../components/SettingsModals';
+import { PermissionRow } from '../components/PermissionPicker';
+import { Tabs } from '../components/Tabs';
 
 const TABS = [
   { key: 'statuses', label: 'Workflow Statuses', icon: Clock, permissions: ['status:manage'] },
@@ -45,13 +47,7 @@ export const SettingsAndLogsPage: React.FC = () => {
         </p>
       </div>
 
-      <div className="set-anim" style={{ display: 'flex', gap: '8px', marginBottom: '16px', flexWrap: 'wrap' }}>
-        {tabs.map(({ key, label, icon: Icon }) => (
-          <button key={key} type="button" onClick={() => setTab(key)} className={tab === key ? 'btn-primary' : 'btn-secondary'}>
-            <Icon size={14} /> {label}
-          </button>
-        ))}
-      </div>
+      <div className="set-anim" style={{ marginBottom: '16px' }}><Tabs items={tabs} value={tab} onChange={setTab} /></div>
 
       {Panel ? <div className="set-anim"><Panel /></div> : <p style={{ fontSize: '13px' }}>Your role has no access to any settings.</p>}
     </div>
@@ -80,6 +76,14 @@ function StatusesPanel() {
       await refresh();
     });
 
+  const remove = (s: WorkflowStatusItem) => {
+    if (!window.confirm(`Delete the status ${s.name}?`)) return;
+    return submit(async () => {
+      await apiFetch(`/statuses/${s.id}`, { method: 'DELETE' });
+      await refresh();
+    });
+  };
+
   return (
     <div style={column}>
       <FormError message={error} />
@@ -106,6 +110,7 @@ function StatusesPanel() {
                     <button type="button" disabled={submitting} className="btn-secondary" style={smallButton} onClick={() => toggleArchived(s)}>
                       {s.status === 'active' ? 'Archive' : 'Restore'}
                     </button>
+                    <button type="button" disabled={submitting} className="btn-secondary" style={smallButton} onClick={() => remove(s)}>Delete</button>
                   </div>
                 </td>
               </tr>
@@ -132,14 +137,23 @@ function RolesPanel() {
   const queryClient = useQueryClient();
   const { refreshUser } = useAuth();
   const { labelOf } = useOptions();
+  const { submit, submitting, error } = useSubmit();
   const [editing, setEditing] = useState<RoleRow | 'new' | null>(null);
   const query = useQuery({ queryKey: ['rbac-roles'], queryFn: () => apiFetch<{ data: RoleRow[] }>('/rbac/roles') });
   const permissions = useQuery({ queryKey: ['rbac-perms'], queryFn: () => apiFetch<{ data: PermissionRow[] }>('/rbac/permissions') });
   const list = usePagedList(query.data?.data || [], (r) => `${r.name} ${r.slug} ${labelOf('archetypes', r.dashboard_archetype)}`);
 
+  const remove = (r: RoleRow) => {
+    if (!window.confirm(`Delete the role ${r.name}?`)) return;
+    return submit(async () => {
+      await apiFetch(`/rbac/roles/${r.id}`, { method: 'DELETE' });
+      await query.refetch();
+    });
+  };
+
   return (
     <div style={column}>
-      <FormError message={permissions.error?.message} />
+      <FormError message={error || permissions.error?.message} />
       <ListControls list={list} placeholder="Search roles">
         <button type="button" className="btn-primary" disabled={!permissions.data} onClick={() => setEditing('new')}><Plus size={14} /> Create Role</button>
       </ListControls>
@@ -159,9 +173,14 @@ function RolesPanel() {
                 <td>{r.permissions.length}</td>
                 <td>{r.is_active ? 'Active' : 'Inactive'}</td>
                 <td>
-                  <button type="button" className="btn-secondary" style={smallButton} disabled={!permissions.data} onClick={() => setEditing(r)}>
-                    {r.can_manage ? 'Edit' : 'View'}
-                  </button>
+                  <div style={{ display: 'flex', gap: '6px' }}>
+                    <button type="button" className="btn-secondary" style={smallButton} disabled={!permissions.data} onClick={() => setEditing(r)}>
+                      {r.can_manage ? 'Edit' : 'View'}
+                    </button>
+                    {r.can_manage && !r.is_system_default && (
+                      <button type="button" disabled={submitting} className="btn-secondary" style={smallButton} onClick={() => remove(r)}>Delete</button>
+                    )}
+                  </div>
                 </td>
               </tr>
             ))}
@@ -208,6 +227,14 @@ function MailboxesPanel() {
       await query.refetch();
     });
 
+  const remove = (m: MailboxRow) => {
+    if (!window.confirm(`Disconnect ${m.mailbox_address}? Tickets that came from it stay.`)) return;
+    return submit(async () => {
+      await apiFetch(`/notifications/mailboxes/${m.id}`, { method: 'DELETE' });
+      await query.refetch();
+    });
+  };
+
   return (
     <div style={column}>
       <FormError message={error || providers.error?.message} />
@@ -244,6 +271,7 @@ function MailboxesPanel() {
                       </button>
                     )}
                     <button type="button" className="btn-secondary" style={smallButton} disabled={!providers.data} onClick={() => setEditing(m)}>Edit</button>
+                    <button type="button" className="btn-secondary" style={smallButton} disabled={submitting} onClick={() => remove(m)}>Delete</button>
                   </div>
                 </td>
               </tr>

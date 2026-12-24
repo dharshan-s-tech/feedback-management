@@ -1,10 +1,13 @@
 import React, { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { apiFetch } from '../lib/api';
+import { useAuth } from '../context/AuthContext';
 import { usePasswordRule } from '../lib/authConfig';
 import { useOptions } from '../lib/options';
 import { personLabel, RoleRow, TeamRow, UserRow } from '../lib/people';
 import { useSubmit } from '../lib/useSubmit';
 import { CheckField, Field, FormModal } from './Modal';
+import { PermissionPicker, PermissionRow } from './PermissionPicker';
 
 /** Creates a user, or edits the given one. */
 export const UserModal: React.FC<{
@@ -37,7 +40,21 @@ export const UserModal: React.FC<{
   const colleagues = staff.filter((s) => s.id !== user?.id);
   // Roles the server would accept from this administrator, plus the one the user already has
   const assignable = roles.filter((r) => r.id === user?.role.id || (r.can_manage && r.is_active));
-  const isClient = roles.find((r) => r.id === form.role_id)?.dashboard_archetype === 'client';
+  const role = roles.find((r) => r.id === form.role_id);
+  const isClient = role?.dashboard_archetype === 'client';
+
+  // Personal permissions: what the role does not include yet, as far as this administrator may hand it out
+  const { user: me, hasPermission } = useAuth();
+  const canGrant = Boolean(user) && user?.id !== me?.id && Boolean(role) && !isClient && role?.slug !== 'super_admin';
+  const [granted, setGranted] = useState(user?.granted_permissions ?? []);
+  const permissions = useQuery({
+    queryKey: ['rbac-perms'],
+    queryFn: () => apiFetch<{ data: PermissionRow[] }>('/rbac/permissions'),
+    enabled: canGrant,
+  });
+  const grantable = (permissions.data?.data ?? []).filter(
+    (p) => granted.includes(p.key) || user?.granted_permissions.includes(p.key) || (hasPermission(p.key) && !role?.permissions.includes(p.key))
+  );
 
   const save = () =>
     submit(async () => {
@@ -52,7 +69,7 @@ export const UserModal: React.FC<{
         availability: form.availability || undefined,
       };
       const res = user
-        ? await apiFetch<{ temporary_password?: string }>(`/rbac/users/${user.id}`, { method: 'PATCH', body: JSON.stringify(shared) })
+        ? await apiFetch<{ temporary_password?: string }>(`/rbac/users/${user.id}`, { method: 'PATCH', body: JSON.stringify({ ...shared, granted_permissions: canGrant ? granted : isClient ? [] : undefined }) })
         : await apiFetch<{ temporary_password?: string | null }>('/rbac/users', {
             method: 'POST',
             body: JSON.stringify({ ...shared, email: form.email.trim(), password: form.password || undefined }),
@@ -116,6 +133,9 @@ export const UserModal: React.FC<{
           </>
         )}
       </div>
+      {canGrant && grantable.length > 0 && (
+        <PermissionPicker title="Personal permissions on top of the role" permissions={grantable} value={granted} onChange={setGranted} />
+      )}
     </FormModal>
   );
 };

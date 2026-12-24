@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { NavLink, useNavigate } from 'react-router-dom';
+import { NavLink, useMatch, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
   ListChecks,
@@ -16,6 +16,8 @@ import { useAuth } from '../context/AuthContext';
 import { AVAILABILITY_COLORS, PAGE_PERMISSIONS } from '../lib/access';
 import { apiFetch, ProjectItem } from '../lib/api';
 import { useOptions } from '../lib/options';
+import { useSidebarEntrance } from '../lib/motion';
+import logoLight from '../assets/pravartak-logo-light.png';
 
 interface AppShellProps {
   children: React.ReactNode;
@@ -26,6 +28,8 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onRaiseTicket }) =
   const { user, logout, hasPermission } = useAuth();
   const navigate = useNavigate();
   const { labelOf, version } = useOptions();
+  const sidebarRef = useSidebarEntrance();
+  const onProjectPage = Boolean(useMatch('/projects/:projectSlug')); // has its own button for new tickets
   const [menuOpen, setMenuOpen] = useState(false); // only matters on small screens
   const { data: projects } = useQuery({
     queryKey: ['projects'],
@@ -57,13 +61,13 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onRaiseTicket }) =
     },
     {
       to: '/dev',
-      label: 'Developer Workspace',
+      label: 'Workspace',
       icon: Layers,
       show: archetype === 'developer',
     },
     {
       to: '/client',
-      label: 'Client Portal',
+      label: 'Dashboard',
       icon: Users,
       show: archetype === 'client',
     },
@@ -97,6 +101,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onRaiseTicket }) =
       {/* Sidebar */}
       {menuOpen && <div className="sidebar-backdrop" onClick={() => setMenuOpen(false)} />}
       <aside
+        ref={sidebarRef}
         className={`sidebar${menuOpen ? ' open' : ''}`}
         onClick={(e) => {
           if ((e.target as HTMLElement).closest('a')) setMenuOpen(false);
@@ -106,30 +111,18 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onRaiseTicket }) =
         }}
       >
         <div
+          className="sb-anim"
           style={{
-            padding: '18px 18px',
+            padding: '18px 18px 14px',
             display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
+            flexDirection: 'column',
+            gap: '12px',
             borderBottom: '1px solid var(--border-sidebar)',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '9px' }}>
-            <div
-              style={{
-                width: '28px',
-                height: '28px',
-                borderRadius: '7px',
-                backgroundColor: 'var(--primary)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-            >
-              <Layers size={15} color="var(--on-primary)" />
-            </div>
+          <img src={logoLight} alt="IITM Pravartak" style={{ width: '100%', maxWidth: '188px', height: 'auto', display: 'block' }} />
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <span style={{ fontSize: '16px', fontWeight: 700, letterSpacing: '-0.02em', color: 'var(--text-on-dark)' }}>Opsdesk</span>
-          </div>
           {version && !isClient && (
           <span
             style={{
@@ -144,6 +137,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onRaiseTicket }) =
             v{version}
           </span>
           )}
+          </div>
         </div>
 
         <nav style={{ flex: 1, padding: '14px 10px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
@@ -168,6 +162,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onRaiseTicket }) =
                 <NavLink
                   key={item.to}
                   to={item.to}
+                  className="sb-anim"
                   style={({ isActive }) => ({
                     display: 'flex',
                     alignItems: 'center',
@@ -281,7 +276,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onRaiseTicket }) =
             <span className="badge badge-progress">{labelOf('archetypes', archetype)} Portal</span>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+          {!onProjectPage && <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
             <button
               type="button"
               onClick={onRaiseTicket}
@@ -292,7 +287,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onRaiseTicket }) =
               <Plus size={14} />
               <span>{isClient ? 'Submit Feedback' : 'Raise Ticket'}</span>
             </button>
-          </div>
+          </div>}
         </header>
 
         <main style={{ flex: 1 }}>{children}</main>

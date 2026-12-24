@@ -5,7 +5,7 @@ from typing import Iterable, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -33,7 +33,7 @@ from app.core.options import (
 )
 from app.core.security import NewPassword, hash_password_async
 from app.db.session import get_db
-from app.models import Permission, Role, Team, TeamMembership, Ticket, User, WorkflowStatus
+from app.models import Permission, Project, ProjectMembership, ProjectTeam, Role, Team, TeamMembership, Ticket, User, WorkflowStatus
 from app.modules.auth.router import _clean_username, _generate_unique_username
 from app.modules.auth.two_factor import record_two_factor_change
 from app.services import two_factor
@@ -85,6 +85,7 @@ class UserUpdate(BaseModel):
     availability: Optional[str] = Field(None, pattern=one_of(AVAILABILITIES))
     backup_assignee_id: Optional[uuid.UUID] = None
     is_active: Optional[bool] = None
+    granted_permissions: Optional[List[str]] = None  # on top of the role
 
 
 async def _assert_role_editable(db: AsyncSession, actor: User, rank: int, permission_keys: List[str]) -> None:
@@ -156,6 +157,21 @@ def _may_manage(actor: User, rank: int, target: Optional[User] = None) -> bool:
     except HTTPException:
         return False
     return True
+
+
+async def _set_granted_permissions(
+    db: AsyncSession, actor: User, target: User, role: Role, keys: List[str]
+) -> dict[str, List[str]]:
+    """Personal permissions follow the rules for roles: known keys, held by the actor, never staff keys for clients."""
+    wanted, before = set(keys), set(target.granted_permissions)
+    known = set((await db.execute(select(Permission.key).where(Permission.key.in_(wanted)))).scalars())
+    if wanted - known:
+        raise HTTPException(status_code=400, detail=f"Unknown permissions: {', '.join(sorted(wanted - known))}")
+    _assert_client_boundary(role.dashboard_archetype, sorted(wanted))
+    # Permissions the person already has may stay, whoever edits the account
+    await assert_can_grant(db, actor, wanted - before)
+    target.granted_permissions = sorted(wanted)
+    return {"permissions_added": sorted(wanted - before), "permissions_removed": sorted(before - wanted)}
 
 
 async def _assert_no_reporting_loop(db: AsyncSession, target: User, manager_id: uuid.UUID) -> None:
@@ -325,9 +341,42 @@ async def update_role(
     return {"status": "success", "id": str(role.id)}
 
 
+@router.delete("/roles/{role_id}")
+async def delete_role(
+    role_id: uuid.UUID,
+    actor: User = Depends(require_permission("role:manage")),
+    db: AsyncSession = Depends(get_db),
+):
+    role = (await db.execute(select(Role).where(Role.id == role_id))).scalar_one_or_none()
+    if not role:
+        raise HTTPException(status_code=404, detail="Role not found")
+    if role.is_system_default:
+        raise HTTPException(status_code=400, detail="Built-in roles cannot be deleted")
+    await _assert_role_editable(db, actor, role.hierarchy_rank, [])
+    if (await db.execute(select(User.id).where(User.role_id == role.id).limit(1))).first():
+        raise HTTPException(status_code=400, detail="People still have this role. Give them another one first")
+    # Removing it would silently give those members their global role in the project
+    if (await db.execute(select(ProjectMembership.id).where(ProjectMembership.project_role_id == role.id).limit(1))).first():
+        raise HTTPException(status_code=400, detail="This role is still used for members of a project")
+    await record_audit(
+        db,
+        actor=actor,
+        action="role.deleted",
+        entity_type="role",
+        entity_id=str(role.id),
+        what_changed=f"Deleted role '{role.name}'",
+        details={"permissions": sorted(p.key for p in role.permissions)},
+    )
+    await db.execute(delete(Role).where(Role.id == role.id))
+    await db.commit()
+    return {"status": "success"}
+
+
 @router.get("/users")
 async def list_users(
     archetype: Optional[str] = Query(None),
+    exclude_archetype: Optional[str] = Query(None, pattern=one_of(ARCHETYPES)),
+    eligible_for_project_id: Optional[uuid.UUID] = Query(None, description="Only people who can still be assigned to it"),
     include_inactive: bool = Query(False),
     actor: User = Depends(require_staff),
     db: AsyncSession = Depends(get_db),
@@ -337,6 +386,12 @@ async def list_users(
         stmt = stmt.where(User.is_active.is_(True))
     if archetype:
         stmt = stmt.where(Role.dashboard_archetype == archetype)
+    if exclude_archetype:
+        stmt = stmt.where(Role.dashboard_archetype != exclude_archetype)
+    if eligible_for_project_id:
+        space = select(Project.space_type).where(Project.id == eligible_for_project_id).scalar_subquery()
+        members = select(ProjectMembership.user_id).where(ProjectMembership.project_id == eligible_for_project_id)
+        stmt = stmt.where(User.id.not_in(members), or_(space == "external", Role.dashboard_archetype != "client"))
     stmt = stmt.order_by(Role.hierarchy_rank.desc(), User.name.asc())
     users = (await db.execute(stmt)).scalars().all()
 
@@ -378,6 +433,7 @@ async def list_users(
                 "pending_approval": u.pending_approval,
                 "two_factor_enabled": u.totp_enabled,
                 "can_manage": _may_manage(actor, u.role.hierarchy_rank, u),
+                "granted_permissions": u.granted_permissions,
                 "role": {
                     "id": str(u.role.id),
                     "slug": u.role.slug,
@@ -533,6 +589,7 @@ async def update_user(
         if dup_u:
             raise HTTPException(status_code=400, detail=f"User ID '{clean_uname}' is already taken")
         target.username = clean_uname
+    new_role: Optional[Role] = None
     if payload.role_id is not None:
         r_res = await db.execute(select(Role).where(Role.id == payload.role_id))
         new_role = r_res.scalar_one_or_none()
@@ -545,6 +602,9 @@ async def update_user(
             if target.role.slug == "super_admin":
                 await _assert_super_admin_remains(db, target)
         target.role_id = new_role.id
+    details = None
+    if payload.granted_permissions is not None:
+        details = await _set_granted_permissions(db, actor, target, new_role or target.role, payload.granted_permissions)
     if payload.seniority is not None:
         target.seniority = payload.seniority
     if "reports_to_id" in payload.model_fields_set and payload.reports_to_id != target.reports_to_id:
@@ -575,17 +635,53 @@ async def update_user(
         entity_type="user",
         entity_id=str(target.id),
         what_changed=f"Updated user {target.name} profile/hierarchy",
+        details=details,
     )
+    await db.commit()
+    return {"status": "success"}
+
+
+@router.delete("/users/{user_id}")
+async def delete_user(
+    user_id: uuid.UUID,
+    actor: User = Depends(require_permission("user:manage")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Removes an account for good. Tickets, comments and the audit log keep the person's name."""
+    target = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+    if target.id == actor.id:
+        raise HTTPException(status_code=400, detail="You cannot delete your own account")
+    assert_hierarchy_authority(actor, target.role.hierarchy_rank, target)
+    if target.role.slug == "super_admin":
+        await _assert_super_admin_remains(db, target)
+    owned = (await db.execute(select(func.count(Ticket.id)).where(Ticket.action_owner_id == target.id))).scalar_one()
+    await record_audit(
+        db,
+        actor=actor,
+        action="user.deleted",
+        entity_type="user",
+        entity_id=str(target.id),
+        what_changed=f"Deleted user {target.name} ({target.role.name})",
+        details={"tickets_left_unassigned": owned},
+    )
+    await db.execute(delete(User).where(User.id == target.id))
     await db.commit()
     return {"status": "success"}
 
 
 @router.get("/teams")
 async def list_teams(
+    exclude_project_id: Optional[uuid.UUID] = Query(None, description="Leave out teams already attached to it"),
     _: User = Depends(require_staff),
     db: AsyncSession = Depends(get_db),
 ):
-    res = await db.execute(select(Team).where(Team.is_active.is_(True)).order_by(Team.name.asc()))
+    stmt = select(Team).where(Team.is_active.is_(True)).order_by(Team.name.asc())
+    if exclude_project_id:
+        attached = select(ProjectTeam.team_id).where(ProjectTeam.project_id == exclude_project_id)
+        stmt = stmt.where(Team.id.not_in(attached))
+    res = await db.execute(stmt)
     teams = res.scalars().all()
     return {
         "data": [

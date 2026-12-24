@@ -10,6 +10,7 @@ import {
   ArrowUp,
   ArrowDown,
   ArrowUpDown,
+  Trash2,
 } from 'lucide-react';
 import { Bar, BarChart, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { apiFetch, ProjectItem, TicketRow, WorkflowStatusItem } from '../lib/api';
@@ -27,6 +28,8 @@ import { useSlideReveal, useStaggerEntrance } from '../lib/motion';
 
 interface FeedbackWorkspacePageProps {
   onSelectTicket: (id: string) => void;
+  /** Shows only this project, as part of its page. */
+  lockedProjectId?: string;
 }
 
 const ALL_COLUMNS = [
@@ -62,6 +65,7 @@ const NO_FILTERS = {
 
 export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
   onSelectTicket,
+  lockedProjectId = '',
 }) => {
   const { user, hasPermission } = useAuth();
   const { choices, labelOf } = useOptions();
@@ -74,7 +78,7 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
   const canSelect = canBulkEdit || canWriteNotes;
 
   const [searchParams] = useSearchParams();
-  const [filters, setFilters] = useState({ ...NO_FILTERS, project_id: searchParams.get('project_id') || '' });
+  const [filters, setFilters] = useState({ ...NO_FILTERS, project_id: lockedProjectId || searchParams.get('project_id') || '' });
   const { project_id: projectId } = filters;
   // A new filter starts at the first page, otherwise the list can look empty
   const changeFilters = (patch: Partial<typeof filters>) => {
@@ -191,7 +195,7 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
   };
 
   const clearFilters = () => {
-    changeFilters(NO_FILTERS);
+    changeFilters({ ...NO_FILTERS, project_id: lockedProjectId });
     setSortBy('serial_no');
     setSortDir('desc');
   };
@@ -283,14 +287,22 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
     });
   };
 
+  const handleDeleteMeetingNote = (id: string, title: string) => {
+    if (!window.confirm(`Delete the meeting note ${title}?`)) return;
+    return meeting.submit(async () => {
+      await apiFetch(`/projects/${meetingProjectId}/meeting-notes/${id}`, { method: 'DELETE' });
+      await refreshTicketData(queryClient);
+    });
+  };
+
   return (
-    <div ref={headerRef} className="page-canvas">
+    <div ref={headerRef} className={lockedProjectId ? undefined : 'page-canvas'}>
       {/* Header */}
       <div className="fb-anim" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', marginBottom: '18px', flexWrap: 'wrap', gap: '12px' }}>
         <div>
-          <h1 style={{ fontSize: '23px', fontWeight: 700 }}>
+          {!lockedProjectId && <h1 style={{ fontSize: '23px', fontWeight: 700 }}>
             {isClient ? 'My Feedback' : 'Tickets'}
-          </h1>
+          </h1>}
           <p style={{ fontSize: '13px', color: 'var(--text-subtle)' }}>
             {isClient
               ? 'Everything you reported, with its current status.'
@@ -410,7 +422,7 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
 
       {/* Filter Bar */}
       <div className="ops-card fb-anim" style={{ marginBottom: '16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-        <div style={{ display: 'grid', gridTemplateColumns: '1.6fr 1fr 1fr 1fr 1fr', gap: '10px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: lockedProjectId ? '1.6fr 1fr 1fr 1fr' : '1.6fr 1fr 1fr 1fr 1fr', gap: '10px' }}>
           <div style={{ position: 'relative' }}>
             <Search size={14} color="var(--text-subtle)" style={{ position: 'absolute', left: '10px', top: '10px' }} />
             <input
@@ -423,12 +435,12 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
             />
           </div>
 
-          <select aria-label="Project" value={projectId} onChange={(e) => changeFilters({ project_id: e.target.value, module_id: '', status_id: '' })} style={{ height: '34px', padding: '0 8px', fontSize: '12.5px' }}>
+          {!lockedProjectId && <select aria-label="Project" value={projectId} onChange={(e) => changeFilters({ project_id: e.target.value, module_id: '', status_id: '' })} style={{ height: '34px', padding: '0 8px', fontSize: '12.5px' }}>
             <option value="">All projects</option>
             {projects.map((p) => (
-              <option key={p.id} value={p.id}>{isClient ? '' : `[${p.space_type.toUpperCase()}] `}{p.name} ({p.code})</option>
+              <option key={p.id} value={p.id}>{p.space_type ? `[${p.space_type.toUpperCase()}] ` : ''}{p.name} ({p.code})</option>
             ))}
-          </select>
+          </select>}
 
           <select aria-label="Module" value={filters.module_id} onChange={(e) => changeFilters({ module_id: e.target.value })} disabled={!projectId} style={{ height: '34px', padding: '0 8px', fontSize: '12.5px' }}>
             <option value="">{projectId ? 'All modules' : 'Choose a project first'}</option>
@@ -453,10 +465,10 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', fontSize: '12px' }}>
           {!isClient && (
             <>
-              <select aria-label="Space" value={filters.space_type} onChange={(e) => changeFilters({ space_type: e.target.value })} style={{ height: '32px', padding: '0 8px' }}>
+              {!lockedProjectId && <select aria-label="Space" value={filters.space_type} onChange={(e) => changeFilters({ space_type: e.target.value })} style={{ height: '32px', padding: '0 8px' }}>
                 <option value="">All spaces</option>
                 {choices('space_types').map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
-              </select>
+              </select>}
               <select aria-label="Source" value={filters.source} onChange={(e) => changeFilters({ source: e.target.value })} style={{ height: '32px', padding: '0 8px' }}>
                 <option value="">All sources</option>
                 {choices('ticket_sources').map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
@@ -660,7 +672,7 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
         <Modal title="Meeting Notes" onClose={() => setShowMeetingModal(false)} maxWidth="640px">
           <div style={{ marginBottom: '12px' }}>
             <Field label="Project *">
-              <select required value={mnProjectId} onChange={(e) => setMnProjectId(e.target.value)}>
+              <select required disabled={Boolean(lockedProjectId)} value={mnProjectId} onChange={(e) => setMnProjectId(e.target.value)}>
                 <option value="" disabled>Select project...</option>
                 {projects.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.code})</option>)}
               </select>
@@ -685,7 +697,14 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
           <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
             {(meetingsQuery.data?.data || []).map((m) => (
               <div key={m.id} className="ops-card" style={{ padding: '12px', backgroundColor: 'var(--bg-card-subtle)' }}>
-                <div style={{ fontWeight: 600, fontSize: '13.5px' }}>{m.title}</div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', fontWeight: 600, fontSize: '13.5px' }}>
+                  {m.title}
+                  {canWriteNotes && (
+                    <button type="button" disabled={meeting.submitting} onClick={() => handleDeleteMeetingNote(m.id, m.title)} aria-label={`Delete ${m.title}`} title="Delete" className="btn-secondary" style={{ padding: '2px 7px' }}>
+                      <Trash2 size={12} />
+                    </button>
+                  )}
+                </div>
                 <div style={{ fontSize: '11.5px', color: 'var(--text-subtle)', marginBottom: '4px' }}>
                   {[new Date(m.meeting_date).toLocaleString(), ...m.attendees].join(' · ')}
                 </div>

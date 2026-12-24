@@ -22,7 +22,7 @@ import { AVAILABILITY_COLORS } from '../lib/access';
 import { useOptions } from '../lib/options';
 import { personLabel, UserRow } from '../lib/people';
 import { TwoFactorPanel } from '../components/TwoFactorPanel';
-import { QueryCard } from '../components/Feedback';
+import { QueryCard, SpaceBadge } from '../components/Feedback';
 import { useStaggerEntrance } from '../lib/motion';
 
 const BROWSER_TIMEZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -855,9 +855,7 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
                       <span className="font-mono" style={{ fontSize: '11px', fontWeight: 700, color: 'var(--primary)' }}>
                         {p.code}
                       </span>
-                      {!isClient && (
-                        <span className={`badge ${p.space_type === 'internal' ? 'badge-medium' : 'badge-progress'}`}>{p.space_type.toUpperCase()}</span>
-                      )}
+                      <SpaceBadge space={p.space_type} />
                     </div>
                     <div style={{ fontWeight: 700, fontSize: '13.5px', marginTop: '4px' }}>{p.name}</div>
                     <div style={{ fontSize: '11.5px', color: 'var(--text-subtle)', marginTop: '3px' }}>

@@ -1,10 +1,10 @@
 import React from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { Layers, Plus } from 'lucide-react';
 import { apiFetch, ProjectItem, TicketRow } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
-import { QueryCard, TableNote } from '../components/Feedback';
+import { QueryCard, SpaceBadge, TableNote } from '../components/Feedback';
 import { useStaggerEntrance } from '../lib/motion';
 import { useOptions } from '../lib/options';
 
@@ -50,18 +50,16 @@ export const DeveloperWorkspacePage: React.FC<{ onSelectTicket: (id: string) => 
       ) : (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: '14px', marginBottom: '24px' }}>
           {projects.map((p) => (
-            <div key={p.id} className="ops-card dev-anim" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <div key={p.id} className="ops-card ops-card-lift dev-anim" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <span className="font-mono" style={{ fontSize: '11.5px', fontWeight: 700, color: 'var(--primary)' }}>{p.code}</span>
-                <span className={`badge ${p.space_type === 'internal' ? 'badge-medium' : 'badge-progress'}`}>
-                  {p.space_type.toUpperCase()}
-                </span>
+                <SpaceBadge space={p.space_type} />
               </div>
               <div style={{ fontSize: '16px', fontWeight: 700 }}>{p.name}</div>
               <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{p.description || 'Active project workspace'}</div>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', paddingTop: '8px', borderTop: '1px solid var(--border-subtle)' }}>
                 <span>Open: <strong>{p.stats.open}</strong> · Blocked: <strong style={{ color: p.stats.blocked > 0 ? 'var(--urgent-text)' : 'inherit' }}>{p.stats.blocked}</strong></span>
-                <button type="button" className="btn-secondary" style={{ padding: '3px 9px', fontSize: '11.5px' }} onClick={() => navigate(`/feedback?project_id=${p.id}`)}>
+                <button type="button" className="btn-secondary" style={{ padding: '3px 9px', fontSize: '11.5px' }} onClick={() => navigate(`/projects/${p.slug}`)}>
                   Queue →
                 </button>
               </div>
@@ -159,11 +157,11 @@ export const ClientPortalPage: React.FC<{
       ) : (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(340px, 1fr))', gap: '16px', marginBottom: '24px' }}>
           {projects.map((p) => (
-            <div key={p.id} className="ops-card cli-anim" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div key={p.id} className="ops-card ops-card-lift cli-anim" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <Layers size={16} color="var(--primary)" />
-                  <h2 style={{ fontSize: '17px', fontWeight: 700 }}>{p.name}</h2>
+                  <h2 style={{ fontSize: '17px', fontWeight: 700 }}><Link to={`/projects/${p.slug}`} style={{ color: 'inherit' }}>{p.name}</Link></h2>
                 </div>
                 <span className={`badge ${p.status === 'at_risk' ? 'badge-high' : 'badge-resolved'}`}>{labelOf('project_statuses', p.status)}</span>
               </div>

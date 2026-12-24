@@ -14,6 +14,7 @@ export interface UserRow {
   pending_approval: boolean;
   two_factor_enabled: boolean;
   can_manage: boolean;
+  granted_permissions: string[];
   role: { id: string; name: string; dashboard_archetype: string };
 }
 

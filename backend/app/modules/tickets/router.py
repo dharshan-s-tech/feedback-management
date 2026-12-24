@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional
 import openpyxl
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, asc, case, desc, func, or_, select
+from sqlalchemy import and_, asc, case, delete, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -249,7 +249,13 @@ async def _serialize_ticket_row(
         "serial_no": t.serial_no,
         "ticket_number": t.ticket_number,
         "ticket_token": None if is_client else t.ticket_token,
-        "project": {"id": str(p.id), "code": p.code, "name": p.name, "space_type": p.space_type},
+        "project": {
+            "id": str(p.id),
+            "code": p.code,
+            "slug": p.slug,
+            "name": p.name,
+            "space_type": None if is_client else p.space_type,
+        },
         "module": {"id": str(mod.id), "name": mod.name} if mod and _visible(mod, is_client) else None,
         "category": {"id": str(cat.id), "name": cat.name} if cat and _visible(cat, is_client) else None,
         "status": {
@@ -574,6 +580,10 @@ async def create_ticket(
     }
 
 
+def _may_delete_comment(user: User, perms: set[str], comment: TicketComment) -> bool:
+    return comment.author_id == user.id or has_any(user, perms, "ticket:triage", "ticket:delete")
+
+
 @router.get("/tickets/{ticket_id}")
 async def get_ticket_detail(
     ticket_id: uuid.UUID,
@@ -595,7 +605,7 @@ async def get_ticket_detail(
         raise HTTPException(status_code=404, detail="Ticket not found")
 
     t, p, *_ = row
-    role, _ = await check_project_permission(db, user, p)
+    role, perms = await check_project_permission(db, user, p)
     if role.dashboard_archetype == "client" and not t.is_client_visible:
         raise HTTPException(status_code=403, detail="Ticket is internal-only")
 
@@ -633,6 +643,7 @@ async def get_ticket_detail(
             "content": c.content,
             "is_clarification_request": c.is_clarification_request,
             "created_at": c.created_at.isoformat(),
+            "can_delete": _may_delete_comment(user, perms, c),
         }
         for c in comments
     ]
@@ -880,6 +891,38 @@ async def add_ticket_comment(
     return {"status": "success", "comment_id": str(comment.id)}
 
 
+@router.delete("/tickets/{ticket_id}/comments/{comment_id}")
+async def delete_ticket_comment(
+    ticket_id: uuid.UUID,
+    comment_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    ticket, proj, role, perms = await load_ticket_for_user(db, user, ticket_id)
+    stmt = select(TicketComment).where(TicketComment.id == comment_id, TicketComment.ticket_id == ticket.id)
+    if role.dashboard_archetype == "client":
+        stmt = stmt.where(TicketComment.visibility == "client_public")
+    comment = (await db.execute(stmt)).scalar_one_or_none()
+    if not comment:
+        raise HTTPException(status_code=404, detail="Comment not found")
+    if not _may_delete_comment(user, perms, comment):
+        raise HTTPException(status_code=403, detail="You can only delete your own comments")
+    await record_audit(
+        db,
+        actor=user,
+        action="ticket.comment_deleted",
+        entity_type="ticket",
+        entity_id=str(ticket.id),
+        project_id=proj.id,
+        ticket_id=ticket.id,
+        ticket_serial_no=ticket.serial_no,
+        what_changed=f"Deleted a {comment.visibility} comment by {comment.author_name} on #{ticket.ticket_number}",
+    )
+    await db.execute(delete(TicketComment).where(TicketComment.id == comment.id))
+    await db.commit()
+    return {"status": "success"}
+
+
 # ---------------- Meeting Notes ----------------
 
 @router.get("/projects/{project_id}/meeting-notes")
@@ -975,3 +1018,33 @@ async def create_meeting_note(
     )
     await db.commit()
     return {"status": "success", "meeting_note_id": str(mn.id)}
+
+
+@router.delete("/projects/{project_id}/meeting-notes/{note_id}")
+async def delete_meeting_note(
+    project_id: uuid.UUID,
+    note_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    proj = await db.get(Project, project_id)
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+    await check_project_permission(db, user, proj, "meeting:manage")
+    note = (
+        await db.execute(select(MeetingNote).where(MeetingNote.id == note_id, MeetingNote.project_id == proj.id))
+    ).scalar_one_or_none()
+    if not note:
+        raise HTTPException(status_code=404, detail="Meeting note not found")
+    await record_audit(
+        db,
+        actor=user,
+        action="meeting_note.deleted",
+        entity_type="meeting_note",
+        entity_id=str(note.id),
+        project_id=proj.id,
+        what_changed=f"Deleted meeting note '{note.title}'",
+    )
+    await db.execute(delete(MeetingNote).where(MeetingNote.id == note.id))
+    await db.commit()
+    return {"status": "success"}

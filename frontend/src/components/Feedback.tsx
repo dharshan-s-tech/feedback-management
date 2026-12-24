@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Download } from 'lucide-react';
-import { downloadFile } from '../lib/api';
+import { downloadFile, SpaceType } from '../lib/api';
 
 export const FormError: React.FC<{ message?: string | null }> = ({ message }) =>
   message ? (
@@ -8,6 +8,10 @@ export const FormError: React.FC<{ message?: string | null }> = ({ message }) =>
       {message}
     </div>
   ) : null;
+
+/** Clients are not told about spaces, so for them there is nothing to show. */
+export const SpaceBadge: React.FC<{ space: SpaceType | null }> = ({ space }) =>
+  space && <span className={`badge ${space === 'external' ? 'badge-progress' : 'badge-medium'}`}>{space.toUpperCase()}</span>;
 
 interface QueryState {
   isLoading: boolean;

@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import String, cast, desc, func, or_, select
+from sqlalchemy import String, cast, delete, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import check_project_permission, get_current_user, require_permission, require_staff, scope_to_projects
@@ -159,6 +159,38 @@ async def upsert_project_email_route(
     return {"status": "success", "id": str(rule_id)}
 
 
+@router.delete("/projects/{project_id}/email-routes/{route_id}")
+async def delete_project_email_route(
+    project_id: uuid.UUID,
+    route_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    proj = await db.get(Project, project_id)
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+    await check_project_permission(db, user, proj, "email_route:manage")
+    rule = (
+        await db.execute(
+            select(EmailRoutingRule).where(EmailRoutingRule.id == route_id, EmailRoutingRule.project_id == proj.id)
+        )
+    ).scalar_one_or_none()
+    if not rule:
+        raise HTTPException(status_code=404, detail="Email rule not found")
+    await record_audit(
+        db,
+        actor=user,
+        action="email_route.deleted",
+        entity_type="email_routing_rule",
+        entity_id=str(rule.id),
+        project_id=proj.id,
+        what_changed=f"Deleted the email rule of '{rule.leader_name}'",
+    )
+    await db.execute(delete(EmailRoutingRule).where(EmailRoutingRule.id == rule.id))
+    await db.commit()
+    return {"status": "success"}
+
+
 @router.get("/notifications/provider")
 async def get_provider_status(_: User = Depends(require_staff)):
     return {"status": "success", "provider": email_dispatcher.get_provider_details()}
@@ -276,6 +308,33 @@ async def upsert_source_mailbox(
     )
     await db.commit()
     return {"status": "success", "mailbox": _serialize_mailbox(mailbox)}
+
+
+@router.delete("/notifications/mailboxes/{mailbox_id}")
+async def delete_source_mailbox(
+    mailbox_id: uuid.UUID,
+    actor: User = Depends(require_permission("email_route:manage")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Disconnects a mailbox and forgets its password. Tickets created from its emails stay."""
+    mailbox = await db.get(SourceMailbox, mailbox_id)
+    if not mailbox:
+        raise HTTPException(status_code=404, detail="Mailbox not found")
+    if mailbox.project_id:
+        project = await db.get(Project, mailbox.project_id)
+        await check_project_permission(db, actor, project, "email_route:manage")
+    await record_audit(
+        db,
+        actor=actor,
+        action="mailbox.deleted",
+        entity_type="source_mailbox",
+        entity_id=mailbox.mailbox_address,
+        project_id=mailbox.project_id,
+        what_changed=f"Deleted source mailbox {mailbox.mailbox_address}",
+    )
+    await db.execute(delete(SourceMailbox).where(SourceMailbox.id == mailbox.id))
+    await db.commit()
+    return {"status": "success"}
 
 
 @router.post(

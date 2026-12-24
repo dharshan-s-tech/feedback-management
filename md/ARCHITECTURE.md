@@ -52,7 +52,7 @@ backend/app/
 ├── db/
 │   ├── base.py              # Declarative SQLAlchemy Base
 │   ├── session.py           # AsyncEngine & AsyncSessionLocal
-│   └── seed.py              # Idempotent role presets, 28 permission keys, 9 default workflow statuses
+│   └── seed.py              # Idempotent role presets, 31 permission keys, 9 default workflow statuses
 ├── models/
 │   ├── rbac.py              # Role, Permission, RolePermission, User, Team, TeamMembership
 │   ├── project.py           # Project, ProjectTeam, ProjectMembership, ProjectModule, ProjectCategory, WorkflowStatus
@@ -110,7 +110,8 @@ Located under `frontend/src/`:
 | Route | Component | Audience / Guard | Purpose |
 | :--- | :--- | :--- | :--- |
 | `/login` | `LoginPage.tsx` | Public | Initial Super Admin setup, Sign In, and Self-Registration |
-| `/admin` | `AdminConsolePage.tsx` | `admin`, `business_support` | Projects & Spaces card grid + `ProjectManageModal` (Modules, People/Teams, Email Alerts) |
+| `/admin` | `AdminConsolePage.tsx` | `admin`, `business_support` | Projects & Spaces card grid: create, edit, open, delete |
+| `/projects/:projectSlug` | `ProjectDetailPage.tsx` | Members of the project; tabs by permission | One project: Tickets, Project Health, Modules & Categories, People & Teams, Email Alerts |
 | `/support` | `BusinessSupportHubPage.tsx` | `admin`, `business_support` | Cross-project portfolio metrics, workload cards & project health overview |
 | `/dev` | `DeveloperWorkspacePage` (`RoleHomePages.tsx`) | `developer` | Assigned Internal & External projects + personal assigned ticket queue |
 | `/client` | `ClientPortalPage` (`RoleHomePages.tsx`) | `client` | Assigned External projects only + Raise Feedback CTA |
@@ -131,3 +132,5 @@ Located under `frontend/src/`:
 2. **Hierarchy Rank Enforcement (`assert_hierarchy_authority`)**: Users cannot create, elevate, or assign permissions/projects equal to or above their own `hierarchy_rank` unless holding `super_admin` (`rank = 100`).
 3. **Hard Space Boundary**: Client accounts (`dashboard_archetype = client`) are rejected at the API layer if assigned to `internal` projects, and cannot view `internal_only` modules, categories, or internal comments.
 4. **Evidence Vault Controls**: Rejects dangerous executable extensions/MIME types, streams optional ClamAV antivirus inspection, and issues time-limited signed download URLs (`evidence/{id}/file?token=...`).
+5. **Personal Permissions**: `users.granted_permissions` adds to the role of a staff member. Only permissions the granting administrator holds can be added, and clients never receive staff permissions.
+6. **Deleting**: Anything still in use (statuses, roles) is refused. Deleting a project needs its own permission, `project:delete`, and is recorded in the audit log.

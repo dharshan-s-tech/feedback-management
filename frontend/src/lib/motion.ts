@@ -3,10 +3,11 @@ import gsap from 'gsap';
 import { useGSAP } from '@gsap/react';
 
 gsap.registerPlugin(useGSAP);
+gsap.defaults({ overwrite: 'auto' });
 
 /**
- * Staggers children matching `selector` with a restrained 180ms-240ms fade-up,
- * automatically respecting prefers-reduced-motion.
+ * Fluid staggered entrance for page headers, cards, and form blocks.
+ * Respects prefers-reduced-motion automatically.
  */
 export function useStaggerEntrance(selector: string, deps: unknown[] = []) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -19,13 +20,15 @@ export function useStaggerEntrance(selector: string, deps: unknown[] = []) {
         if (!targets || targets.length === 0) return;
         gsap.fromTo(
           targets,
-          { y: 10, opacity: 0 },
+          { y: 18, scale: 0.988, opacity: 0 },
           {
             y: 0,
+            scale: 1,
             opacity: 1,
-            duration: 0.24,
-            stagger: 0.04,
-            ease: 'power2.out',
+            duration: 0.52,
+            stagger: { amount: 0.22, from: 'start' },
+            ease: 'power3.out',
+            force3D: true,
             clearProps: 'transform,opacity',
           }
         );
@@ -38,7 +41,7 @@ export function useStaggerEntrance(selector: string, deps: unknown[] = []) {
 }
 
 /**
- * Subtle modal/drawer entrance animation.
+ * Liquid spring modal/drawer entrance paired with smooth backdrop fade.
  */
 export function useModalEntrance() {
   const modalRef = useRef<HTMLDivElement>(null);
@@ -47,16 +50,26 @@ export function useModalEntrance() {
     () => {
       const mm = gsap.matchMedia();
       mm.add('(prefers-reduced-motion: no-preference)', () => {
-        if (!modalRef.current) return;
+        const modal = modalRef.current;
+        if (!modal) return;
+        const overlay = modal.parentElement;
+        if (overlay && overlay.classList.contains('modal-overlay')) {
+          gsap.fromTo(
+            overlay,
+            { opacity: 0 },
+            { opacity: 1, duration: 0.26, ease: 'power2.out', clearProps: 'opacity' }
+          );
+        }
         gsap.fromTo(
-          modalRef.current,
-          { y: 12, scale: 0.985, opacity: 0 },
+          modal,
+          { y: 24, scale: 0.955, opacity: 0 },
           {
             y: 0,
             scale: 1,
             opacity: 1,
-            duration: 0.2,
-            ease: 'power3.out',
+            duration: 0.42,
+            ease: 'back.out(1.25)',
+            force3D: true,
             clearProps: 'transform,opacity',
           }
         );
@@ -69,7 +82,7 @@ export function useModalEntrance() {
 }
 
 /**
- * Subtle slide-up reveal for sticky bulk action toolbars or dynamic schema sections.
+ * Silky exponential slide-up reveal for bulk toolbars, survey charts, and dynamic sections.
  */
 export function useSlideReveal(trigger: unknown) {
   const ref = useRef<HTMLDivElement>(null);
@@ -81,12 +94,84 @@ export function useSlideReveal(trigger: unknown) {
       mm.add('(prefers-reduced-motion: no-preference)', () => {
         gsap.fromTo(
           ref.current,
-          { y: 10, opacity: 0 },
-          { y: 0, opacity: 1, duration: 0.18, ease: 'power2.out', clearProps: 'transform,opacity' }
+          { y: 24, scale: 0.97, opacity: 0 },
+          {
+            y: 0,
+            scale: 1,
+            opacity: 1,
+            duration: 0.38,
+            ease: 'expo.out',
+            force3D: true,
+            clearProps: 'transform,opacity',
+          }
         );
       });
     },
     { scope: ref, dependencies: [Boolean(trigger)] }
+  );
+
+  return ref;
+}
+
+/**
+ * Smooth cross-slide transition for route outlets and multi-tab bodies.
+ */
+export function useTabPanelTransition(activeKey: unknown) {
+  const ref = useRef<HTMLDivElement>(null);
+
+  useGSAP(
+    () => {
+      if (!ref.current) return;
+      const mm = gsap.matchMedia();
+      mm.add('(prefers-reduced-motion: no-preference)', () => {
+        gsap.fromTo(
+          ref.current,
+          { y: 12, opacity: 0 },
+          {
+            y: 0,
+            opacity: 1,
+            duration: 0.36,
+            ease: 'expo.out',
+            force3D: true,
+            clearProps: 'transform,opacity',
+          }
+        );
+      });
+    },
+    { scope: ref, dependencies: [activeKey] }
+  );
+
+  return ref;
+}
+
+/**
+ * Staggered entrance for sidebar brand lockup, nav items, and user footer on mount.
+ */
+export function useSidebarEntrance(selector = '.sb-anim') {
+  const ref = useRef<HTMLElement>(null);
+
+  useGSAP(
+    () => {
+      const mm = gsap.matchMedia();
+      mm.add('(prefers-reduced-motion: no-preference)', () => {
+        const targets = ref.current?.querySelectorAll(selector);
+        if (!targets || targets.length === 0) return;
+        gsap.fromTo(
+          targets,
+          { x: -14, opacity: 0 },
+          {
+            x: 0,
+            opacity: 1,
+            duration: 0.44,
+            stagger: 0.04,
+            ease: 'power3.out',
+            force3D: true,
+            clearProps: 'transform,opacity',
+          }
+        );
+      });
+    },
+    { scope: ref }
   );
 
   return ref;

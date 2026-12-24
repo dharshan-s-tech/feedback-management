@@ -84,6 +84,8 @@ class User(Base):
     backup_assignee_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
+    # Permissions of this person on top of the role; only administrators can change them
+    granted_permissions: Mapped[List[str]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
     preferences: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     # False only for self-registered accounts that have not opened their confirmation link yet

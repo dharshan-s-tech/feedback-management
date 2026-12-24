@@ -3,6 +3,7 @@ import asyncio
 import datetime
 import logging
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from typing import Annotated, Any, Dict, Optional
 
 import jwt
@@ -30,7 +31,12 @@ def get_redis() -> Redis:
     """Returns a shared async Redis client."""
     global _redis_client
     if _redis_client is None:
-        _redis_client = Redis.from_url(settings.REDIS_URL, decode_responses=True)
+        _redis_client = Redis.from_url(
+            settings.REDIS_URL,
+            decode_responses=True,
+            socket_timeout=settings.REDIS_TIMEOUT_SECONDS,
+            socket_connect_timeout=settings.REDIS_TIMEOUT_SECONDS,
+        )
     return _redis_client
 
 
@@ -64,13 +70,18 @@ def verify_password(plain_password: str, password_hash: str) -> bool:
         return False
 
 
+# Argon2 is deliberately slow and memory-hungry: run it off the event loop, a few at a time
+_hash_pool = ThreadPoolExecutor(max_workers=settings.PASSWORD_HASH_CONCURRENCY, thread_name_prefix="argon2")
+
+
 async def hash_password_async(password: str) -> str:
-    """Argon2 is deliberately slow; run it off the event loop."""
-    return await asyncio.to_thread(hash_password, password)
+    return await asyncio.get_running_loop().run_in_executor(_hash_pool, hash_password, password)
 
 
 async def verify_password_async(plain_password: str, password_hash: Optional[str]) -> bool:
-    matched = await asyncio.to_thread(verify_password, plain_password, password_hash or _DUMMY_HASH)
+    matched = await asyncio.get_running_loop().run_in_executor(
+        _hash_pool, verify_password, plain_password, password_hash or _DUMMY_HASH
+    )
     return matched and password_hash is not None
 
 

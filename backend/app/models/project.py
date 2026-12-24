@@ -1,13 +1,19 @@
 from __future__ import annotations
 import datetime
+import re
 import uuid
 from typing import Any, List, Optional
 
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, event, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
+
+
+def slugify_project_name(name: str) -> str:
+    slug = re.sub(r"[^a-z0-9_-]+", "-", (name or "").strip().lower())
+    return (re.sub(r"-{2,}", "-", slug).strip("-_") or "project")[:150]
 
 
 class Project(Base):
@@ -15,6 +21,7 @@ class Project(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     code: Mapped[str] = mapped_column(String(24), unique=True, nullable=False, index=True)
+    slug: Mapped[str] = mapped_column(String(160), unique=True, nullable=False, index=True)  # address of its page
     name: Mapped[str] = mapped_column(String(140), nullable=False)
     space_type: Mapped[str] = mapped_column(
         String(24), nullable=False, default="external", index=True
@@ -42,6 +49,12 @@ class Project(Base):
     categories: Mapped[List["ProjectCategory"]] = relationship(
         "ProjectCategory", back_populates="project", cascade="all, delete-orphan"
     )
+
+
+@event.listens_for(Project, "before_insert")
+def _populate_project_slug(_mapper, _connection, target: Project) -> None:
+    if not target.slug:
+        target.slug = slugify_project_name(target.name or target.code)
 
 
 class ProjectTeam(Base):

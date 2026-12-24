@@ -5,6 +5,7 @@ import { RoleRow } from '../lib/people';
 import { useSubmit } from '../lib/useSubmit';
 import { FormError } from './Feedback';
 import { CheckField, Field, FormModal } from './Modal';
+import { PermissionPicker, PermissionRow } from './PermissionPicker';
 
 /** Creates a workflow status, or edits the given one. */
 export const StatusModal: React.FC<{
@@ -76,13 +77,6 @@ export const StatusModal: React.FC<{
   );
 };
 
-export interface PermissionRow {
-  id: string;
-  key: string;
-  category: string;
-  description: string;
-}
-
 /** Creates a role, or shows and edits the given one. */
 export const RoleModal: React.FC<{ role?: RoleRow; permissions: PermissionRow[]; onClose: () => void; onSaved: () => Promise<void> }> = ({
   role,
@@ -104,7 +98,6 @@ export const RoleModal: React.FC<{ role?: RoleRow; permissions: PermissionRow[];
   });
   const set = (patch: Partial<typeof form>) => setForm({ ...form, ...patch });
   const readOnly = Boolean(role && !role.can_manage);
-  const groups = [...new Set(permissions.map((p) => p.category))];
 
   const save = () =>
     submit(async () => {
@@ -115,13 +108,6 @@ export const RoleModal: React.FC<{ role?: RoleRow; permissions: PermissionRow[];
         body: JSON.stringify(role ? { ...body, is_active } : { ...body, slug: slug.trim() }),
       });
       await onSaved();
-    });
-
-  const togglePermission = (key: string) =>
-    set({
-      permission_keys: form.permission_keys.includes(key)
-        ? form.permission_keys.filter((k) => k !== key)
-        : [...form.permission_keys, key],
     });
 
   return (
@@ -158,19 +144,7 @@ export const RoleModal: React.FC<{ role?: RoleRow; permissions: PermissionRow[];
       </div>
       <Field label="Description"><input value={form.description} onChange={(e) => set({ description: e.target.value })} /></Field>
       {role && <CheckField label="Role is active" checked={form.is_active} onChange={(is_active) => set({ is_active })} />}
-      <div style={{ maxHeight: '280px', overflowY: 'auto', padding: '10px', borderRadius: '6px', backgroundColor: 'var(--bg-card-subtle)' }}>
-        <div style={{ fontWeight: 600, marginBottom: '8px' }}>Permissions ({form.permission_keys.length})</div>
-        {groups.map((group) => (
-          <div key={group} style={{ marginBottom: '10px' }}>
-            <div style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-subtle)', marginBottom: '4px' }}>{group}</div>
-            <div className="ops-form-grid" style={{ gap: '6px' }}>
-              {permissions.filter((p) => p.category === group).map((p) => (
-                <CheckField key={p.key} label={p.description || p.key} checked={form.permission_keys.includes(p.key)} onChange={() => togglePermission(p.key)} />
-              ))}
-            </div>
-          </div>
-        ))}
-      </div>
+      <PermissionPicker title="Permissions" permissions={permissions} value={form.permission_keys} onChange={(permission_keys) => set({ permission_keys })} />
     </FormModal>
   );
 };

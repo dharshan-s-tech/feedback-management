@@ -1,15 +1,17 @@
 import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { UserPlus, Users } from 'lucide-react';
+import { UserPlus, UserRound, Users } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { RoleRow, TeamRow, UserRow } from '../lib/people';
 import { useOptions } from '../lib/options';
+import { refreshTicketData } from '../lib/refresh';
 import { usePagedList } from '../lib/usePagedList';
 import { useSubmit } from '../lib/useSubmit';
 import { useStaggerEntrance } from '../lib/motion';
 import { useAuth } from '../context/AuthContext';
 import { FormError, TableNote } from '../components/Feedback';
 import { ListControls } from '../components/ListControls';
+import { Tabs } from '../components/Tabs';
 import { TeamModal, UserModal } from '../components/PeopleModals';
 
 const smallButton = { padding: '3px 9px', fontSize: '11.5px' };
@@ -88,6 +90,15 @@ export const PeopleAndTeamsPage: React.FC = () => {
     });
   };
 
+  const handleDeleteUser = (u: UserRow) => {
+    if (!window.confirm(`Delete the account of ${u.name}? Their ${u.active_tickets} open ticket(s) become unassigned. This cannot be undone; deactivating can.`)) return;
+    return run(async () => {
+      await apiFetch(`/rbac/users/${u.id}`, { method: 'DELETE' });
+      await refreshTicketData(queryClient);
+      return `${u.name} was deleted.`;
+    });
+  };
+
   const handleDeleteTeam = (t: TeamRow) => {
     if (!window.confirm(`Delete the team ${t.name}? Its members lose the project access they had through it.`)) return;
     return run(async () => {
@@ -107,12 +118,14 @@ export const PeopleAndTeamsPage: React.FC = () => {
         </div>
 
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-          <button type="button" onClick={() => setTab('users')} className={tab === 'users' ? 'btn-primary' : 'btn-secondary'}>
-            Users ({users.length})
-          </button>
-          <button type="button" onClick={() => setTab('teams')} className={tab === 'teams' ? 'btn-primary' : 'btn-secondary'}>
-            <Users size={14} /> Teams ({teams.length})
-          </button>
+          <Tabs
+            items={[
+              { key: 'users', label: `Users (${users.length})`, icon: UserRound },
+              { key: 'teams', label: `Teams (${teams.length})`, icon: Users },
+            ]}
+            value={tab}
+            onChange={setTab}
+          />
           {tab === 'users' && canManageUsers && (
             <button type="button" onClick={() => setUserModal('new')} className="btn-primary"><UserPlus size={14} /> Add User</button>
           )}
@@ -171,7 +184,10 @@ export const PeopleAndTeamsPage: React.FC = () => {
                       {u.username && <div className="font-mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>@{u.username}</div>}
                     </td>
                     <td>{u.email}</td>
-                    <td><span className="badge badge-progress">{u.role.name}</span></td>
+                    <td>
+                      <span className="badge badge-progress">{u.role.name}</span>
+                      {u.granted_permissions.length > 0 && <div style={{ fontSize: '11px', color: 'var(--text-subtle)', marginTop: '3px' }}>+{u.granted_permissions.length} personal</div>}
+                    </td>
                     <td>{labelOf('seniorities', u.seniority)}</td>
                     <td>{u.reports_to_name || '—'}</td>
                     <td><span className={`badge ${u.is_active ? 'badge-resolved' : u.pending_approval ? 'badge-high' : 'badge-medium'}`}>{stateOf(u)}</span></td>
@@ -190,6 +206,7 @@ export const PeopleAndTeamsPage: React.FC = () => {
                               {u.two_factor_enabled && (
                                 <button type="button" disabled={submitting} onClick={() => handleResetTwoFactor(u)} className="btn-secondary" style={smallButton}>Reset 2FA</button>
                               )}
+                              <button type="button" disabled={submitting} onClick={() => handleDeleteUser(u)} className="btn-secondary" style={smallButton}>Delete</button>
                             </>
                           )}
                         </div>

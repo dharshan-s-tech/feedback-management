@@ -7,6 +7,7 @@ from fastapi import Cookie, Depends, Header, HTTPException, status
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.options import SPACE_TYPES
 from app.core.security import decode_token, is_token_revoked
 from app.db.session import get_db
 from app.models import (
@@ -127,9 +128,20 @@ async def get_effective_role_and_permissions(
                 effective_role = override
 
     perms = {p.key for p in effective_role.permissions} if effective_role.is_active else set()
+    if user.role.is_active:
+        perms |= set(user.granted_permissions or [])
     if effective_role.dashboard_archetype == "client":
         perms &= CLIENT_PERMISSIONS
     return effective_role, perms
+
+
+def open_spaces(user: User, role: Role, perms: Set[str]) -> Set[str]:
+    """Spaces whose projects the user sees without being assigned. Clients always need an assignment."""
+    if role.dashboard_archetype == "client":
+        return set()
+    if user.role.slug == "super_admin" or "project:view_all" in perms:
+        return set(SPACE_TYPES)
+    return {space for space in SPACE_TYPES if f"project:view_{space}" in perms}
 
 
 def require_permission(perm_key: str):
@@ -166,11 +178,7 @@ async def check_project_permission(
             detail="Clients cannot access internal space projects",
         )
 
-    # Clients always need an explicit membership, whatever permissions their role carries
-    has_global_view = role.dashboard_archetype != "client" and (
-        "project:view_all" in perms or user.role.slug == "super_admin"
-    )
-    if not has_global_view:
+    if project.space_type not in open_spaces(user, role, perms):
         # Must be explicitly assigned via membership or assigned team
         mem_res = await db.execute(
             select(ProjectMembership.id).where(
@@ -223,7 +231,8 @@ async def get_accessible_projects_query(db: AsyncSession, user: User):
         )
         return stmt
 
-    if "project:view_all" in perms or user.role.slug == "super_admin":
+    spaces = open_spaces(user, role, perms)
+    if spaces == set(SPACE_TYPES):
         return stmt
 
     member_proj_ids = select(ProjectMembership.project_id).where(ProjectMembership.user_id == user.id)
@@ -232,7 +241,9 @@ async def get_accessible_projects_query(db: AsyncSession, user: User):
         .join(TeamMembership, TeamMembership.team_id == ProjectTeam.team_id)
         .where(TeamMembership.user_id == user.id)
     )
-    return stmt.where(or_(Project.id.in_(member_proj_ids), Project.id.in_(team_proj_ids)))
+    return stmt.where(
+        or_(Project.space_type.in_(spaces), Project.id.in_(member_proj_ids), Project.id.in_(team_proj_ids))
+    )
 
 
 async def scope_to_projects(db: AsyncSession, user: User, stmt, project_column):

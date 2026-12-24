@@ -1,10 +1,13 @@
 from __future__ import annotations
+import asyncio
+import logging
+import os
 import uuid
 from typing import Any, Dict, Iterable, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
-from sqlalchemy import case, func, or_, select, update
+from sqlalchemy import case, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import (
@@ -22,6 +25,7 @@ from app.core.deps import (
 from app.core.options import PROJECT_STATUSES, SEVERITIES, SPACE_TYPES, TAXONOMY_VISIBILITIES, one_of
 from app.db.session import get_db
 from app.models import (
+    Attachment,
     MeetingNote,
     Project,
     ProjectCategory,
@@ -29,14 +33,19 @@ from app.models import (
     ProjectModule,
     ProjectTeam,
     Role,
+    SourceMailbox,
     Team,
     TeamMembership,
     Ticket,
     User,
     WorkflowStatus,
 )
+from app.models.project import slugify_project_name
+from app.modules.evidence_vault.router import vault_path
 from app.services.audit_service import record_audit
 from app.services.ticket_service import FIELD_PERMISSIONS
+
+logger = logging.getLogger("opsdesk.projects")
 
 router = APIRouter(tags=["Spaces, Projects, Taxonomies & Statuses"])
 
@@ -152,6 +161,105 @@ async def _get_project_or_404(db: AsyncSession, project_id: uuid.UUID) -> Projec
     return proj
 
 
+RECENT_MEETINGS = 5
+
+
+async def _get_project_by_ref(db: AsyncSession, project_ref: str) -> Project:
+    """Finds a project by its ID or by the slug used in page addresses."""
+    try:
+        condition = Project.id == uuid.UUID(project_ref)
+    except ValueError:
+        condition = Project.slug == project_ref.strip().lower()
+    proj = (await db.execute(select(Project).where(condition))).scalar_one_or_none()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return proj
+
+
+async def _unique_slug(db: AsyncSession, name: str, project_id: Optional[uuid.UUID] = None) -> str:
+    base = slugify_project_name(name)
+    taken = set(
+        (
+            await db.execute(
+                select(Project.slug).where(
+                    Project.slug.startswith(base, autoescape=True), Project.id.is_distinct_from(project_id)
+                )
+            )
+        ).scalars()
+    )
+    slug, number = base, 1
+    while slug in taken:
+        number += 1
+        slug = f"{base}-{number}"
+    return slug
+
+
+async def _ticket_stats(
+    db: AsyncSession, project_ids: List[uuid.UUID], is_client: bool = False
+) -> Dict[uuid.UUID, Dict[str, int]]:
+    """Ticket counts per project. Clients only count what they can see, and never learn about blockers."""
+    is_open = WorkflowStatus.is_closed.is_(False)
+    untranslated = (
+        is_open & (func.coalesce(Ticket.bs_translated_brief, "") == "") & (Ticket.raised_by_perspective == "client")
+    )
+    stmt = (
+        select(
+            Ticket.project_id,
+            func.count(Ticket.id),
+            func.count(case((is_open, 1))),
+            func.count(case((is_open & Ticket.is_blocked.is_(True), 1))),
+            func.count(case((untranslated, 1))),
+        )
+        .join(WorkflowStatus, Ticket.status_id == WorkflowStatus.id)
+        .where(Ticket.project_id.in_(project_ids), Ticket.is_deleted.is_(False))
+        .group_by(Ticket.project_id)
+    )
+    if is_client:
+        stmt = stmt.where(Ticket.is_client_visible.is_(True))
+    stats = {pid: {"total": 0, "open": 0, "closed": 0, "blocked": 0, "needs_translation": 0} for pid in project_ids}
+    for pid, total, open_count, blocked, needs_translation in (await db.execute(stmt)).all():
+        stats[pid] = {
+            "total": total,
+            "open": open_count,
+            "closed": total - open_count,
+            "blocked": 0 if is_client else blocked,
+            "needs_translation": 0 if is_client else needs_translation,
+        }
+    return stats
+
+
+async def _project_teams(db: AsyncSession, project_ids: List[uuid.UUID]) -> Dict[uuid.UUID, List[Dict[str, str]]]:
+    teams: Dict[uuid.UUID, List[Dict[str, str]]] = {pid: [] for pid in project_ids}
+    rows = await db.execute(
+        select(ProjectTeam.project_id, Team.id, Team.name, Team.team_type)
+        .join(Team, Team.id == ProjectTeam.team_id)
+        .where(ProjectTeam.project_id.in_(project_ids))
+        .order_by(Team.name.asc())
+    )
+    for pid, tid, name, team_type in rows.all():
+        teams[pid].append({"id": str(tid), "name": name, "team_type": team_type})
+    return teams
+
+
+def _serialize_project(
+    p: Project, is_client: bool, stats: Dict[str, int], teams: List[Dict[str, str]]
+) -> Dict[str, Any]:
+    return {
+        "id": str(p.id),
+        "code": p.code,
+        "slug": p.slug,
+        "name": p.name,
+        "space_type": None if is_client else p.space_type,  # how projects are organised is internal
+        "client_org_name": p.client_org_name,
+        "description": p.description,
+        "status": p.status,
+        "health_summary": p.health_summary,
+        "custom_settings": p.custom_settings,
+        "stats": stats,
+        "teams": teams,
+    }
+
+
 @router.get("/projects")
 async def list_projects(
     space_type: Optional[str] = Query(None, pattern=one_of(SPACE_TYPES)),
@@ -164,67 +272,12 @@ async def list_projects(
     stmt = stmt.order_by(Project.space_type.asc(), Project.name.asc())
     projects = (await db.execute(stmt)).scalars().all()
 
-    # Aggregate ticket stats & assigned teams
-    proj_ids = [p.id for p in projects]
-    stats: Dict[uuid.UUID, Dict[str, int]] = {
-        pid: {"total": 0, "open": 0, "blocked": 0, "closed": 0} for pid in proj_ids
-    }
-    if proj_ids:
-        role, _ = await get_effective_role_and_permissions(db, user)
-        is_open = WorkflowStatus.is_closed.is_(False)
-        stats_stmt = (
-            select(
-                Ticket.project_id,
-                func.count(Ticket.id),
-                func.count(case((is_open, 1))),
-                func.count(case((is_open & Ticket.is_blocked.is_(True), 1))),
-            )
-            .join(WorkflowStatus, Ticket.status_id == WorkflowStatus.id)
-            .where(Ticket.project_id.in_(proj_ids), Ticket.is_deleted.is_(False))
-            .group_by(Ticket.project_id)
-        )
-        is_client = role.dashboard_archetype == "client"
-        if is_client:
-            stats_stmt = stats_stmt.where(Ticket.is_client_visible.is_(True))
-        for pid, total, open_cnt, blocked in (await db.execute(stats_stmt)).all():
-            stats[pid] = {
-                "total": total,
-                "open": open_cnt,
-                "blocked": 0 if is_client else blocked,
-                "closed": total - open_cnt,
-            }
-
-    # Load teams per project
-    team_map: Dict[uuid.UUID, List[Dict[str, str]]] = {pid: [] for pid in proj_ids}
-    if proj_ids:
-        pt_rows = (
-            await db.execute(
-                select(ProjectTeam.project_id, Team.id, Team.name, Team.team_type)
-                .join(Team, Team.id == ProjectTeam.team_id)
-                .where(ProjectTeam.project_id.in_(proj_ids))
-            )
-        ).all()
-        for pid, tid, tname, ttype in pt_rows:
-            team_map[pid].append({"id": str(tid), "name": tname, "team_type": ttype})
-
-    return {
-        "data": [
-            {
-                "id": str(p.id),
-                "code": p.code,
-                "name": p.name,
-                "space_type": p.space_type,
-                "client_org_name": p.client_org_name,
-                "description": p.description,
-                "status": p.status,
-                "health_summary": p.health_summary,
-                "custom_settings": p.custom_settings,
-                "stats": stats[p.id],
-                "teams": team_map[p.id],
-            }
-            for p in projects
-        ]
-    }
+    role, _ = await get_effective_role_and_permissions(db, user)
+    is_client = role.dashboard_archetype == "client"
+    project_ids = [p.id for p in projects]
+    stats = await _ticket_stats(db, project_ids, is_client)
+    teams = await _project_teams(db, project_ids)
+    return {"data": [_serialize_project(p, is_client, stats[p.id], teams[p.id]) for p in projects]}
 
 
 @router.post("/projects", status_code=status.HTTP_201_CREATED)
@@ -240,11 +293,12 @@ async def create_project(
 
     proj = Project(
         code=clean_code,
+        slug=await _unique_slug(db, payload.name),
         name=payload.name.strip(),
         space_type=payload.space_type,
         client_org_name=payload.client_org_name if payload.space_type == "external" else None,
         description=payload.description,
-        health_summary=payload.health_summary or "Project initialized and ready for triage.",
+        health_summary=(payload.health_summary or "").strip() or None,
         custom_settings={"enable_rtm": False},
         created_by_id=actor.id,
     )
@@ -274,30 +328,47 @@ async def create_project(
         what_changed=f"Created {proj.space_type} project '{proj.name}' ({proj.code})",
     )
     await db.commit()
-    return {"status": "success", "project": {"id": str(proj.id), "code": proj.code, "name": proj.name}}
+    return {"status": "success", "project": {"id": str(proj.id), "code": proj.code, "slug": proj.slug, "name": proj.name}}
 
 
-@router.get("/projects/{project_id}")
+@router.get("/projects/{project_ref}")
 async def get_project(
-    project_id: uuid.UUID,
+    project_ref: str,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    proj = await _get_project_or_404(db, project_id)
+    """One project with its counts, teams and latest meetings. Accepts the project's ID or its slug."""
+    proj = await _get_project_by_ref(db, project_ref)
     role, perms = await check_project_permission(db, user, proj)
+    is_client = role.dashboard_archetype == "client"
+
+    meetings: Iterable[MeetingNote] = []
+    if not is_client:
+        meetings = (
+            await db.execute(
+                select(MeetingNote)
+                .where(MeetingNote.project_id == proj.id)
+                .order_by(MeetingNote.meeting_date.desc())
+                .limit(RECENT_MEETINGS)
+            )
+        ).scalars()
+    stats = await _ticket_stats(db, [proj.id], is_client)
+    teams = await _project_teams(db, [proj.id])
     return {
         "project": {
-            "id": str(proj.id),
-            "code": proj.code,
-            "name": proj.name,
-            "space_type": proj.space_type,
-            "client_org_name": proj.client_org_name,
-            "description": proj.description,
-            "status": proj.status,
-            "health_summary": proj.health_summary,
-            "custom_settings": proj.custom_settings,
+            **_serialize_project(proj, is_client, stats[proj.id], teams[proj.id]),
+            "recent_meetings": [
+                {
+                    "id": str(m.id),
+                    "title": m.title,
+                    "meeting_date": m.meeting_date.isoformat(),
+                    "summary": m.summary,
+                }
+                for m in meetings
+            ],
             "effective_role": role.slug,
-            "effective_permissions": sorted(list(perms)),
+            "effective_permissions": sorted(perms),
+            "has_all_permissions": user.role.slug == "super_admin",
         }
     }
 
@@ -313,6 +384,8 @@ async def update_project(
     await check_project_permission(db, user, proj, "project:configure")
 
     if payload.name is not None:
+        if slugify_project_name(payload.name) != slugify_project_name(proj.name):
+            proj.slug = await _unique_slug(db, payload.name, proj.id)
         proj.name = payload.name.strip()
     if "client_org_name" in payload.model_fields_set:
         proj.client_org_name = payload.client_org_name
@@ -337,7 +410,58 @@ async def update_project(
         what_changed=f"Updated project '{proj.name}' settings/health summary",
     )
     await db.commit()
-    return {"status": "success"}
+    return {"status": "success", "project": {"id": str(proj.id), "slug": proj.slug}}
+
+
+def _remove_files(storage_keys: List[str]) -> None:
+    for key in storage_keys:
+        try:
+            os.unlink(vault_path(key))
+        except FileNotFoundError:
+            pass  # infected uploads are removed right after the scan
+        except (OSError, HTTPException):
+            logger.warning("Could not remove evidence file %s of a deleted project", key)
+
+
+@router.delete("/projects/{project_id}")
+async def delete_project(
+    project_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Removes a project for good, with its tickets and evidence. Archiving it instead keeps everything."""
+    proj = await _get_project_or_404(db, project_id)
+    await check_project_permission(db, user, proj, "project:delete")
+
+    files = list(
+        (
+            await db.execute(
+                select(Attachment.storage_key)
+                .join(Ticket, Ticket.id == Attachment.ticket_id)
+                .where(Ticket.project_id == proj.id)
+            )
+        ).scalars()
+    )
+    ticket_count = (
+        await db.execute(select(func.count(Ticket.id)).where(Ticket.project_id == proj.id))
+    ).scalar_one()
+    # Without its project a mailbox would file new mail somewhere else
+    await db.execute(update(SourceMailbox).where(SourceMailbox.project_id == proj.id).values(is_active=False))
+    await record_audit(
+        db,
+        actor=user,
+        action="project.deleted",
+        entity_type="project",
+        entity_id=str(proj.id),
+        what_changed=f"Permanently deleted project '{proj.name}' ({proj.code})",
+        details={"tickets": ticket_count, "files": len(files)},
+    )
+    # Tickets first: they hold on to the project's own workflow statuses
+    await db.execute(delete(Ticket).where(Ticket.project_id == proj.id))
+    await db.execute(delete(Project).where(Project.id == proj.id))
+    await db.commit()
+    await asyncio.to_thread(_remove_files, files)
+    return {"status": "success", "deleted_tickets": ticket_count}
 
 
 # ---------------- Project Teams & Hierarchical Member Assignments ----------------
@@ -719,6 +843,37 @@ async def update_project_module(
     return {"status": "success"}
 
 
+@router.delete("/projects/{project_id}/modules/{module_id}")
+async def delete_project_module(
+    project_id: uuid.UUID,
+    module_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Tickets stay, without a module. The module's email rule goes with it."""
+    proj = await _get_project_or_404(db, project_id)
+    await check_project_permission(db, user, proj, "taxonomy:manage")
+    item = (
+        await db.execute(select(ProjectModule).where(ProjectModule.id == module_id, ProjectModule.project_id == proj.id))
+    ).scalar_one_or_none()
+    if not item:
+        raise HTTPException(status_code=404, detail="Module not found")
+    tickets = (await db.execute(select(func.count(Ticket.id)).where(Ticket.module_id == item.id))).scalar_one()
+    await record_audit(
+        db,
+        actor=user,
+        action="module.deleted",
+        entity_type="project_module",
+        entity_id=str(item.id),
+        project_id=proj.id,
+        what_changed=f"Deleted module '{item.name}' from '{proj.name}'",
+        details={"tickets": tickets},
+    )
+    await db.execute(delete(ProjectModule).where(ProjectModule.id == item.id))
+    await db.commit()
+    return {"status": "success"}
+
+
 @router.get("/projects/{project_id}/categories")
 async def list_project_categories(
     project_id: uuid.UUID,
@@ -839,6 +994,37 @@ async def update_project_category(
         project_id=proj.id,
         what_changed=f"Updated category '{cat.name}' ({cat.status})",
     )
+    await db.commit()
+    return {"status": "success"}
+
+
+@router.delete("/projects/{project_id}/categories/{category_id}")
+async def delete_project_category(
+    project_id: uuid.UUID,
+    category_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Tickets stay, without a category."""
+    proj = await _get_project_or_404(db, project_id)
+    await check_project_permission(db, user, proj, "taxonomy:manage")
+    item = (
+        await db.execute(select(ProjectCategory).where(ProjectCategory.id == category_id, ProjectCategory.project_id == proj.id))
+    ).scalar_one_or_none()
+    if not item:
+        raise HTTPException(status_code=404, detail="Category not found")
+    tickets = (await db.execute(select(func.count(Ticket.id)).where(Ticket.category_id == item.id))).scalar_one()
+    await record_audit(
+        db,
+        actor=user,
+        action="category.deleted",
+        entity_type="project_category",
+        entity_id=str(item.id),
+        project_id=proj.id,
+        what_changed=f"Deleted category '{item.name}' from '{proj.name}'",
+        details={"tickets": tickets},
+    )
+    await db.execute(delete(ProjectCategory).where(ProjectCategory.id == item.id))
     await db.commit()
     return {"status": "success"}
 
@@ -973,6 +1159,59 @@ async def update_workflow_status(
     return {"status": "success", "workflow_status": _serialize_status(ws)}
 
 
+@router.delete("/statuses/{status_id}")
+async def delete_workflow_status(
+    status_id: uuid.UUID,
+    actor: User = Depends(require_permission("status:manage")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Only for statuses that nothing refers to; the others can be archived."""
+    ws = (await db.execute(select(WorkflowStatus).where(WorkflowStatus.id == status_id))).scalar_one_or_none()
+    if not ws:
+        raise HTTPException(status_code=404, detail="Workflow status not found")
+    if ws.project_id:
+        await check_project_permission(db, actor, await _get_project_or_404(db, ws.project_id))
+
+    if (await db.execute(select(Ticket.id).where(Ticket.status_id == ws.id).limit(1))).first():
+        raise HTTPException(status_code=400, detail="Tickets use this status, also deleted ones. Archive it instead")
+    in_scope = [WorkflowStatus.project_id == ws.project_id] if ws.project_id else []
+    follower = (
+        await db.execute(
+            select(WorkflowStatus.name)
+            .where(WorkflowStatus.auto_target_status_name == ws.name, WorkflowStatus.id != ws.id, *in_scope)
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if follower:
+        raise HTTPException(status_code=400, detail=f"Tickets move here automatically from '{follower}'")
+    if ws.project_id is None and ws.status == "active" and not ws.is_closed:
+        others = (
+            await db.execute(
+                select(func.count(WorkflowStatus.id)).where(
+                    WorkflowStatus.project_id.is_(None),
+                    WorkflowStatus.status == "active",
+                    WorkflowStatus.is_closed.is_(False),
+                    WorkflowStatus.id != ws.id,
+                )
+            )
+        ).scalar_one()
+        if not others:
+            raise HTTPException(status_code=400, detail="New tickets need at least one open status")
+
+    await record_audit(
+        db,
+        actor=actor,
+        action="status.deleted",
+        entity_type="workflow_status",
+        entity_id=str(ws.id),
+        project_id=ws.project_id,
+        what_changed=f"Deleted workflow status '{ws.name}'",
+    )
+    await db.execute(delete(WorkflowStatus).where(WorkflowStatus.id == ws.id))
+    await db.commit()
+    return {"status": "success"}
+
+
 # ---------------- Dynamic Role-Specific Ticket Raising Schema ----------------
 
 @router.get("/projects/{project_id}/ticket-schema")
@@ -1045,7 +1284,13 @@ async def get_ticket_raising_schema(
         ]
 
     return {
-        "project": {"id": str(proj.id), "code": proj.code, "name": proj.name, "space_type": proj.space_type},
+        "project": {
+            "id": str(proj.id),
+            "code": proj.code,
+            "slug": proj.slug,
+            "name": proj.name,
+            "space_type": None if is_client else proj.space_type,
+        },
         "form_mode": form_mode,
         "permissions": sorted(list(perms)),
         # What this user may change on a ticket here, so forms only offer what will be accepted
@@ -1077,6 +1322,7 @@ async def get_ticket_raising_schema(
 
 @router.get("/dashboards/business-support")
 async def get_business_support_hub(
+    space_type: Optional[str] = Query(None, pattern=one_of(SPACE_TYPES)),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -1086,71 +1332,35 @@ async def get_business_support_hub(
         raise HTTPException(status_code=403, detail="Not authorized for Business Support Hub")
 
     proj_stmt = await get_accessible_projects_query(db, user)
+    if space_type:
+        proj_stmt = proj_stmt.where(Project.space_type == space_type)
     projects = (await db.execute(proj_stmt.order_by(Project.space_type.asc(), Project.name.asc()))).scalars().all()
     proj_ids = [p.id for p in projects]
 
     summary_cards = []
     if proj_ids:
-        is_open = WorkflowStatus.is_closed.is_(False)
-        untranslated = (
-            is_open
-            & (func.coalesce(Ticket.bs_translated_brief, "") == "")
-            & (Ticket.raised_by_perspective == "client")
-        )
-        metrics = {
-            row[0]: row[1:]
-            for row in (
-                await db.execute(
-                    select(
-                        Ticket.project_id,
-                        func.count(Ticket.id),
-                        func.count(case((is_open, 1))),
-                        func.count(case((is_open & Ticket.is_blocked.is_(True), 1))),
-                        func.count(case((untranslated, 1))),
-                    )
-                    .join(WorkflowStatus, Ticket.status_id == WorkflowStatus.id)
-                    .where(Ticket.project_id.in_(proj_ids), Ticket.is_deleted.is_(False))
-                    .group_by(Ticket.project_id)
-                )
-            ).all()
-        }
-
+        stats = await _ticket_stats(db, proj_ids)
+        teams = await _project_teams(db, proj_ids)
         meetings = (
             await db.execute(
                 select(MeetingNote).where(MeetingNote.project_id.in_(proj_ids)).order_by(MeetingNote.meeting_date.desc())
             )
         ).scalars().all()
 
-        teams_by_proj: Dict[uuid.UUID, List[str]] = {pid: [] for pid in proj_ids}
-        for pid, tname in (
-            await db.execute(
-                select(ProjectTeam.project_id, Team.name)
-                .join(Team, Team.id == ProjectTeam.team_id)
-                .where(ProjectTeam.project_id.in_(proj_ids))
-            )
-        ).all():
-            teams_by_proj[pid].append(tname)
-
         for p in projects:
-            total, open_cnt, blocked_cnt, needs_translation = metrics.get(p.id, (0, 0, 0, 0))
             p_meetings = [m for m in meetings if m.project_id == p.id][:2]
 
             summary_cards.append({
                 "id": str(p.id),
                 "code": p.code,
+                "slug": p.slug,
                 "name": p.name,
                 "space_type": p.space_type,
                 "client_org_name": p.client_org_name,
                 "status": p.status,
                 "health_summary": p.health_summary,
-                "teams": teams_by_proj[p.id],
-                "metrics": {
-                    "total": total,
-                    "open": open_cnt,
-                    "closed": total - open_cnt,
-                    "blocked": blocked_cnt,
-                    "needs_translation": needs_translation,
-                },
+                "teams": [t["name"] for t in teams[p.id]],
+                "metrics": stats[p.id],
                 "recent_meetings": [
                     {"id": str(m.id), "title": m.title, "meeting_date": m.meeting_date.isoformat()}
                     for m in p_meetings

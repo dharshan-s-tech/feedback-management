@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { LogIn, ShieldCheck, Layers, Sun, Moon, UserCheck, UserPlus } from 'lucide-react';
+import { LogIn, ShieldCheck, Sun, Moon, UserCheck, UserPlus } from 'lucide-react';
 import { apiFetch, UserProfile } from '../lib/api';
+import logo from '../assets/pravartak-logo.png';
+import logoLight from '../assets/pravartak-logo-light.png';
 import { landingRoute } from '../lib/access';
 import { useAuth } from '../context/AuthContext';
 import { useAuthConfig, usePasswordRule } from '../lib/authConfig';
@@ -168,20 +170,7 @@ export const LoginPage: React.FC = () => {
       <div className="ops-card login-anim" style={{ width: '100%', maxWidth: '470px', padding: '32px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <div
-              style={{
-                width: '38px',
-                height: '38px',
-                borderRadius: '10px',
-                backgroundColor: 'var(--primary)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                color: 'var(--on-primary)',
-              }}
-            >
-              <Layers size={19} />
-            </div>
+            <img src={theme === 'dark' ? logoLight : logo} alt="IITM Pravartak" style={{ height: '42px', width: 'auto', display: 'block' }} />
             <div>
               <div style={{ fontSize: '18px', fontWeight: 700, letterSpacing: '-0.02em' }}>Opsdesk</div>
               <div style={{ fontSize: '11px', color: 'var(--text-subtle)' }}>Feedback & ticket tracking</div>

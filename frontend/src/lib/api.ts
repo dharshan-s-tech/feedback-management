@@ -49,18 +49,33 @@ export interface UserProfile {
   teams: Array<{ id: string; name: string; team_type: string; team_role: string }>;
 }
 
+export interface ProjectStats {
+  total: number;
+  open: number;
+  blocked: number;
+  closed: number;
+  needs_translation: number;
+}
+
 export interface ProjectItem {
   id: string;
   code: string;
+  slug: string;
   name: string;
-  space_type: SpaceType;
+  space_type: SpaceType | null; // null for clients
   client_org_name?: string | null;
   description?: string | null;
   status: string;
   health_summary?: string | null;
   custom_settings: Record<string, unknown>;
-  stats: { total: number; open: number; blocked: number; closed: number };
+  stats: ProjectStats;
   teams: Array<{ id: string; name: string; team_type: string }>;
+}
+
+export interface ProjectDetail extends ProjectItem {
+  recent_meetings: Array<{ id: string; title: string; meeting_date: string; summary: string }>;
+  effective_permissions: string[];
+  has_all_permissions: boolean;
 }
 
 export interface ProjectModuleItem {
@@ -111,7 +126,7 @@ export interface TicketRow {
   serial_no: number;
   ticket_number: string;
   ticket_token: string | null;
-  project: { id: string; code: string; name: string; space_type: SpaceType };
+  project: { id: string; code: string; slug: string; name: string; space_type: SpaceType | null };
   module: { id: string; name: string } | null;
   category: { id: string; name: string } | null;
   status: {
@@ -161,6 +176,7 @@ export interface TicketRow {
     visibility_label: string;
     content: string;
     is_clarification_request: boolean;
+    can_delete: boolean;
     created_at: string;
   }>;
   meeting_notes?: Array<{

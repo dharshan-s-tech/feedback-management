@@ -11,7 +11,7 @@ import { useSlideReveal } from '../lib/motion';
 import { useDialog } from '../lib/useDialog';
 
 interface TicketSchemaResponse {
-  project: { id: string; code: string; name: string; space_type: string };
+  project: { id: string; code: string; name: string };
   form_mode: 'admin' | 'business_support' | 'developer' | 'client';
   capabilities: {
     can_set_bs_brief: boolean;
@@ -261,7 +261,7 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
             >
               {projects.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {isClient ? '' : `[${p.space_type.toUpperCase()}] `}{p.name} ({p.code})
+                  {p.space_type ? `[${p.space_type.toUpperCase()}] ` : ''}{p.name} ({p.code})
                 </option>
               ))}
             </select>

@@ -44,7 +44,7 @@ flowchart LR
 
 | Role Archetype | Dedicated Route | Primary Capabilities | Isolation & Guardrails |
 | :--- | :--- | :--- | :--- |
-| **Admin / Super Admin** | `/admin`, `/people`, `/settings` | Create Internal/External projects, configure per-project modules/categories/alerts via unified **Manage** modal, approve pending staff registrations, define dynamic roles & reporting hierarchy | Hierarchy rank enforcement (`1–100`); full audit & recovery access |
+| **Admin / Super Admin** | `/admin`, `/people`, `/settings` | Create Internal/External projects, configure modules, categories, people and alerts on each project's own page, approve pending staff registrations, define dynamic roles & reporting hierarchy | Hierarchy rank enforcement (`1–100`); full audit & recovery access |
 | **Business Support** | `/support`, `/admin`, `/feedback` | Monitor live open/blocked/closed health across all projects & dev teams, write **BS Translated Briefs**, set deadlines/owners, curate client updates | Cross-space visibility; keeps internal engineering briefs hidden from clients |
 | **Developer Teams** | `/dev`, `/feedback` | View assigned Internal & External projects, track personal ticket queue, post internal engineering notes, raise blockers, upload resolution proof | Scoped strictly to assigned projects & teams |
 | **Client Stakeholders** | `/client`, `/feedback` | Self-register with instant portal access, submit observations on project-specific modules, track simplified status labels, export Excel (`.xlsx`) | Blocked from `internal` spaces, `internal_only` modules, and internal comments |
@@ -73,6 +73,8 @@ flowchart LR
 | **BRD** | Business objectives, problem statement, scope boundaries, and governance constraints | [md/BRD.md](md/BRD.md) |
 | **Production Readiness** | Findings, what was fixed, launch checklist and known limits | [md/PRODUCTION_READINESS.md](md/PRODUCTION_READINESS.md) |
 | **FRD** | Detailed functional specifications (`FR-1` through `FR-6`) across all modules | [md/FRD.md](md/FRD.md) |
+| **Guides** | For [administrators](md/ADMIN_GOVERNANCE_GUIDE.md), [support and developers](md/INTERNAL_OPERATIONS_PLAYBOOK.md) and [clients](md/CLIENT_USER_GUIDE.md) | |
+| **For developers** | [Code map](md/DEVELOPER_GUIDE.md), [database](md/DATABASE_SCHEMA.md), [technology](md/TECH_STACK.md), [deployment](md/DEVOPS_DEPLOYMENT.md), [UI changes](md/FRONTEND_CHANGES.md) | |
 
 ---
 

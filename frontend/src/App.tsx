@@ -23,6 +23,8 @@ const FeedbackWorkspacePage = lazy(() =>
   import('./pages/FeedbackWorkspacePage').then((m) => ({ default: m.FeedbackWorkspacePage }))
 );
 
+const ProjectDetailPage = lazy(() => import('./pages/ProjectDetailPage').then((m) => ({ default: m.ProjectDetailPage })));
+
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
@@ -154,6 +156,11 @@ const AuthenticatedApp: React.FC = () => {
         <Route path="/feedback" element={
             <Suspense fallback={<p role="status">Loading tickets...</p>}>
               <FeedbackWorkspacePage onSelectTicket={(id) => setSelectedTicketId(id)} />
+            </Suspense>
+          } />
+        <Route path="/projects/:projectSlug" element={
+            <Suspense fallback={<p role="status">Loading project...</p>}>
+              <ProjectDetailPage onSelectTicket={setSelectedTicketId} onRaiseForProject={setRaiseModalProjectId} />
             </Suspense>
           } />
         <Route

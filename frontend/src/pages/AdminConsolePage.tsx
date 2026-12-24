@@ -1,27 +1,30 @@
 import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Edit3, FolderPlus, Settings2 } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { Edit3, FolderOpen, FolderPlus, Trash2 } from 'lucide-react';
 import { apiFetch, ProjectItem } from '../lib/api';
 import { useStaggerEntrance } from '../lib/motion';
-import { QueryCard } from '../components/Feedback';
+import { FormError, QueryCard, SpaceBadge } from '../components/Feedback';
 import { useAuth } from '../context/AuthContext';
 import { useOptions } from '../lib/options';
 import { refreshTicketData } from '../lib/refresh';
 import { usePagedList } from '../lib/usePagedList';
 import { ListControls } from '../components/ListControls';
 import { ProjectFormModal } from '../components/ProjectFormModal';
-import { ProjectManageModal } from '../components/ProjectManageModal';
+import { Tabs } from '../components/Tabs';
+import { useSubmit } from '../lib/useSubmit';
 
 export const AdminConsolePage: React.FC = () => {
   const queryClient = useQueryClient();
   const { hasPermission } = useAuth();
-  const { labelOf } = useOptions();
+  const { choices, labelOf } = useOptions();
+  const { submit, submitting, error } = useSubmit();
   const canCreate = hasPermission('project:create');
   const canEdit = hasPermission('project:configure');
-  const [spaceFilter, setSpaceFilter] = useState<'all' | 'external' | 'internal'>('all');
+  const canDelete = hasPermission('project:delete');
+  const [spaceFilter, setSpaceFilter] = useState('');
   // null = closed, 'new' = create, otherwise the project to edit
   const [formFor, setFormFor] = useState<ProjectItem | 'new' | null>(null);
-  const [managingId, setManagingId] = useState<string | null>(null);
 
   const projectsQuery = useQuery({
     queryKey: ['projects'],
@@ -29,11 +32,21 @@ export const AdminConsolePage: React.FC = () => {
   });
 
   const projectsRes = projectsQuery.data;
-  // Looked up on every render, so the open window follows changes such as attached teams
-  const managingProject = projectsRes?.data.find((p) => p.id === managingId);
-  const projects = (projectsRes?.data || []).filter((p) => spaceFilter === 'all' || p.space_type === spaceFilter);
+  const projects = (projectsRes?.data || []).filter((p) => !spaceFilter || p.space_type === spaceFilter);
   const list = usePagedList(projects, (p) => `${p.code} ${p.name} ${p.client_org_name ?? ''} ${labelOf('project_statuses', p.status)}`);
   const animRef = useStaggerEntrance('.adm-anim', [projects.length, spaceFilter]);
+
+  const handleDelete = (p: ProjectItem) => {
+    const typed = window.prompt(
+      `This permanently deletes ${p.name} with its ${p.stats.total} ticket(s), files and settings. To keep them, set the status to archived instead.\n\nType ${p.code} to delete the project.`
+    );
+    if (typed === null) return;
+    return submit(async () => {
+      if (typed.trim().toUpperCase() !== p.code.toUpperCase()) throw new Error(`${p.name} was not deleted: the code did not match.`);
+      await apiFetch(`/projects/${p.id}`, { method: 'DELETE' });
+      await refreshTicketData(queryClient);
+    });
+  };
 
   return (
     <div ref={animRef} className="page-canvas">
@@ -41,21 +54,12 @@ export const AdminConsolePage: React.FC = () => {
         <div>
           <h1 style={{ fontSize: '23px', fontWeight: 700 }}>Projects</h1>
           <p style={{ fontSize: '13px', color: 'var(--text-subtle)' }}>
-            Manage Internal and External projects. <strong>Edit</strong> changes a project's details, <strong>Manage</strong> configures its modules, categories, people, and email alerts.
+            Manage Internal and External projects. <strong>Edit</strong> changes a project's details, <strong>Open</strong> shows its tickets, modules, categories, people, and email alerts.
           </p>
         </div>
 
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-          {(['all', 'external', 'internal'] as const).map((sp) => (
-            <button
-              key={sp}
-              type="button"
-              onClick={() => setSpaceFilter(sp)}
-              className={spaceFilter === sp ? 'btn-primary' : 'btn-secondary'}
-            >
-              {sp === 'all' ? 'All Spaces' : sp === 'external' ? 'External (Clients)' : 'Internal (Teams)'}
-            </button>
-          ))}
+          <Tabs items={[{ key: '', label: 'All' }, ...choices('space_types').map((c) => ({ key: c.value, label: c.label }))]} value={spaceFilter} onChange={setSpaceFilter} />
           {canCreate && (
             <button type="button" onClick={() => setFormFor('new')} className="btn-primary">
               <FolderPlus size={14} /> New Project
@@ -63,6 +67,8 @@ export const AdminConsolePage: React.FC = () => {
           )}
         </div>
       </div>
+
+      <div style={{ marginBottom: error ? '14px' : 0 }}><FormError message={error} /></div>
 
       {!projectsRes ? (
         <QueryCard query={projectsQuery} />
@@ -81,16 +87,14 @@ export const AdminConsolePage: React.FC = () => {
       ) : (
         <>
         <ListControls list={list} placeholder="Search code, name, client or status" />
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(330px, 1fr))', gap: '16px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 330px), 1fr))', gap: '16px' }}>
           {list.visible.map((p) => (
-            <div key={p.id} className="ops-card adm-anim" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+            <div key={p.id} className="ops-card ops-card-lift adm-anim" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '8px' }}>
                 <div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '7px', marginBottom: '4px' }}>
                     <span className="font-mono" style={{ fontSize: '11.5px', fontWeight: 700, color: 'var(--primary)' }}>{p.code}</span>
-                    <span className={`badge ${p.space_type === 'external' ? 'badge-progress' : 'badge-medium'}`}>
-                      {p.space_type.toUpperCase()}
-                    </span>
+                    <SpaceBadge space={p.space_type} />
                     {p.status !== 'active' && <span className="badge badge-high">{labelOf('project_statuses', p.status)}</span>}
                   </div>
                   <h2 style={{ fontSize: '17px', fontWeight: 700 }}>{p.name}</h2>
@@ -103,9 +107,14 @@ export const AdminConsolePage: React.FC = () => {
                       <Edit3 size={13} /> Edit
                     </button>
                   )}
-                  <button type="button" onClick={() => setManagingId(p.id)} className="btn-secondary" style={{ padding: '5px 10px', fontSize: '12px' }}>
-                    <Settings2 size={13} /> Manage
-                  </button>
+                  {canDelete && (
+                    <button type="button" disabled={submitting} onClick={() => handleDelete(p)} aria-label={`Delete ${p.name}`} title="Delete project" className="btn-secondary" style={{ padding: '5px 8px', fontSize: '12px' }}>
+                      <Trash2 size={13} />
+                    </button>
+                  )}
+                  <Link to={`/projects/${p.slug}`} className="btn-secondary" style={{ padding: '5px 10px', fontSize: '12px', textDecoration: 'none' }}>
+                    <FolderOpen size={13} /> Open
+                  </Link>
                 </div>
               </div>
 
@@ -131,13 +140,6 @@ export const AdminConsolePage: React.FC = () => {
             await refreshTicketData(queryClient);
             setFormFor(null);
           }}
-        />
-      )}
-
-      {managingProject && (
-        <ProjectManageModal
-          project={managingProject}
-          onClose={() => setManagingId(null)}
         />
       )}
     </div>

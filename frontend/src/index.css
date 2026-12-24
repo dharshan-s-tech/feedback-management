@@ -260,18 +260,25 @@ code, .font-mono {
   border-radius: var(--radius-lg);
   padding: 18px;
   box-shadow: var(--shadow-sm);
-  transition: box-shadow 0.15s ease, border-color 0.15s ease;
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.24s ease, border-color 0.2s ease;
+}
+.ops-card-lift:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-md);
+  border-color: var(--border-focus);
 }
 
 .badge {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 3px 9px;
+  padding: 3px 10px;
   border-radius: var(--radius-full);
   font-size: 11px;
   font-weight: 600;
   line-height: 1.25;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .badge-dot {
@@ -311,9 +318,14 @@ code, .font-mono {
   align-items: center;
   gap: 7px;
   cursor: pointer;
-  transition: background-color 0.15s ease, transform 0.1s ease;
+  transition: background-color 0.18s ease, transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.18s ease;
 }
-.btn-primary:hover:not(:disabled) { background-color: var(--primary-hover); }
+.btn-primary:hover:not(:disabled) {
+  background-color: var(--primary-hover);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(139, 90, 43, 0.22);
+}
+.btn-primary:active:not(:disabled) { transform: scale(0.975); }
 .btn-primary:disabled { opacity: 0.55; cursor: not-allowed; }
 
 .btn-secondary {
@@ -328,9 +340,13 @@ code, .font-mono {
   align-items: center;
   gap: 7px;
   cursor: pointer;
-  transition: background-color 0.15s ease, border-color 0.15s ease;
+  transition: background-color 0.18s ease, border-color 0.18s ease, transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
-.btn-secondary:hover:not(:disabled) { background-color: var(--bg-card-subtle); }
+.btn-secondary:hover:not(:disabled) {
+  background-color: var(--bg-card-subtle);
+  border-color: var(--text-subtle);
+}
+.btn-secondary:active:not(:disabled) { transform: scale(0.975); }
 .btn-secondary:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .btn-danger {
@@ -359,15 +375,60 @@ code, .font-mono {
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  padding: 11px 14px;
-  border-bottom: 1px solid var(--border-subtle);
-  background-color: var(--bg-card-subtle);
-}
-.ops-table td {
   padding: 12px 14px;
   border-bottom: 1px solid var(--border-subtle);
+  background-color: var(--bg-card-subtle);
+  white-space: nowrap;
+}
+.ops-table td {
+  padding: 13px 14px;
+  border-bottom: 1px solid var(--border-subtle);
   font-size: 13px;
-  vertical-align: top;
+  vertical-align: middle;
+  transition: background-color 0.18s ease;
+}
+.ops-table tbody tr:last-child td {
+  border-bottom: none;
+}
+.ops-table-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  white-space: nowrap;
+}
+.ops-tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  background-color: var(--bg-card-subtle);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+.ops-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+.ops-tab:hover {
+  color: var(--text-main);
+}
+.ops-tab.active {
+  background-color: var(--bg-card);
+  color: var(--text-main);
+  box-shadow: var(--shadow-sm);
 }
 .ops-table tr.clickable:hover td {
   background-color: var(--bg-card-hover);

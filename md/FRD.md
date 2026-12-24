@@ -15,10 +15,12 @@
 
 | Req ID | Feature | Functional Specification |
 | :--- | :--- | :--- |
-| **FR-2.1** | Granular Permission Matrix | System maintains `28` permission keys across roles, users, projects, tickets, comms, audit, and analytics (`GET /rbac/permissions`). |
+| **FR-2.1** | Granular Permission Matrix | System maintains `31` permission keys across roles, users, projects, tickets, comms, audit, and analytics (`GET /rbac/permissions`). |
 | **FR-2.2** | Dynamic Roles | Super Admin creates/updates roles (`POST/PATCH /rbac/roles`) binding custom `name`, `slug`, `dashboard_archetype`, `ticket_form_mode`, `hierarchy_rank`, and permission subset. |
 | **FR-2.3** | Hierarchy Authority | User creation, updates, approvals, and project assignment enforce `assert_hierarchy_authority`, preventing lower-ranked users from managing peers/superiors. |
 | **FR-2.4** | Teams & Rosters | Admins create multi-discipline teams (`developer`, `business_support`, `admin`, `qa`, `mixed`) and update team leads and members (`POST /rbac/teams`, `PUT /rbac/teams/{id}/members`). |
+| **FR-2.5** | Personal Permissions | `PATCH /rbac/users/{id}` accepts `granted_permissions` for staff, limited to what the administrator holds. |
+| **FR-2.6** | Deleting Users & Roles | `DELETE /rbac/users/{id}` (not oneself or the last Super Admin), `DELETE /rbac/roles/{id}` (only unused custom roles). |
 
 ---
 
@@ -30,6 +32,8 @@
 | **FR-3.2** | Scoped Project Assignments | Projects attach teams (`POST /projects/{id}/teams`) and individual users with optional `project_role_id` override (`POST /projects/{id}/members`). Clients are rejected (`400`) on internal projects. |
 | **FR-3.3** | Exclusive Modules & Categories | Each project maintains isolated `project_modules` and `project_categories` with `visibility` (`all` or `internal_only`), default team/assignee, default severity, and `active`/`archived` status. |
 | **FR-3.4** | Dynamic Ticket Form Schema | `GET /projects/{id}/ticket-schema` returns only the project's active modules, categories, valid workflow statuses, assignable staff/teams, and role-appropriate `form_mode`, filtering out `internal_only` items for clients. |
+| **FR-3.5** | Project Page | `/projects/{slug}` in the app. `GET /projects/{id or slug}` returns statistics, teams, recent meetings and the caller's permissions. The slug follows the project name. Clients do not receive `space_type`. |
+| **FR-3.6** | Deleting | `DELETE` for projects (`project:delete`; includes tickets and files), modules and categories (tickets keep existing), and statuses (refused while in use). |
 
 ---
 

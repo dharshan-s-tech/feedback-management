@@ -14,7 +14,10 @@ Add a new entry at the top of [Changes](#changes) whenever the frontend changes.
 | :--- | :--- |
 | `components/Modal.tsx` (`Modal`, `FormModal`, `Field`, `CheckField`) | Any pop-up or form in a pop-up |
 | `components/ListControls.tsx`, `lib/usePagedList.ts` | Search box, page size and paging of a list |
-| `components/Feedback.tsx` (`FormError`, `TableNote`, `QueryCard`) | Errors, loading and empty states |
+| `components/Feedback.tsx` (`FormError`, `TableNote`, `QueryCard`, `SpaceBadge`) | Errors, loading and empty states |
+| `components/Tabs.tsx` | Tabs and filter buttons |
+| `components/PermissionPicker.tsx` | Choosing permissions, for a role or a person |
+| `components/ProjectHealth.tsx` | Ticket counts and client status of a project |
 | `lib/useSubmit.ts` | Saving with a busy state and an error message |
 | `lib/useDialog.ts` | Keyboard behavior of a pop-up that does not use `Modal` |
 | `lib/options.ts`, `lib/authConfig.ts` | Choices and limits from the API |
@@ -27,7 +30,8 @@ Add a new entry at the top of [Changes](#changes) whenever the frontend changes.
 | 1. Original UI, before this work | `bf4299b` (`main`) | `frontend-1-original.zip` |
 | 2. After the production hardening | `b289ef5` (`production-hardening`) | `frontend-2-hardening.zip` |
 | 3. With edit screens, two-factor sign-in and mailboxes | `75db89e` (`opsdesk-v3`) | `frontend-3-v3.zip` |
-| 4. With the fixes of 2026-12-24 below | not committed when this was written | `frontend-4-current.zip` |
+| 4. With the fixes of 2026-12-24 below | `d4a6fe1` | `frontend-4-current.zip` |
+| 5. With the project page merged from the `Dev` branch | the merge commit of `origin/Dev` | `frontend-5-merged.zip` |
 
 `backups/` is ignored by Git, so the zip files exist only on this computer. The commits are the lasting copy.
 
@@ -44,6 +48,25 @@ git restore --source=b289ef5 -- frontend/src/pages/ProfilePage.tsx
 Going back to version 1 or 2 as a whole also removes the screens for features the backend still has, such as entering a two-factor code. People with two-factor sign-in could then no longer sign in.
 
 ## Changes
+
+### 2026-12-24: Project page and delete buttons, merged from the `Dev` branch (version 5)
+
+Another developer built these on their branch. The ideas, styles and logos are theirs; the screens use our existing parts.
+
+| Screen | Change |
+| :--- | :--- |
+| Project page (new, `/projects/<name>`) | Tickets, Project Health, Modules & Categories, People & Teams and Email Alerts as tabs. The setup tabs are the content of the former Manage pop-up |
+| Projects | **Open** replaces **Manage**; Delete asks for the project code |
+| Client, developer and Business Support home | Projects open their own page |
+| Tickets | Can show a single project; meeting notes can be deleted |
+| Modules, categories, email rules, statuses, roles, mailboxes, users, comments | Delete buttons |
+| People & Teams | Personal permissions for one staff member, in the edit form |
+| Sidebar and sign in | IITM Pravartak logo; menu entries are named Workspace and Dashboard |
+| `index.css`, `lib/motion.ts` | Tab style, card hover and entrance animations; less motion if the system asks for it |
+
+Files: new `ProjectDetailPage`, `ProjectHealth`, `Tabs`, `PermissionPicker`; `ProjectManageModal` became `ProjectSetup`.
+
+Not taken over: hiding Project Pulse and Tickets from administrators, and the split into `api/` and `features/` folders.
 
 ### 2026-12-24: Fixes after the v3 screens (version 4)
 
