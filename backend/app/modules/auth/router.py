@@ -176,6 +176,7 @@ def _serialize_user_profile(
         "backup_assignee_id": str(user.backup_assignee_id) if user.backup_assignee_id else None,
         "backup_assignee_name": names.get(user.backup_assignee_id) if user.backup_assignee_id else None,
         "preferences": user.preferences or {},
+        "project_flags": [] if user.role.dashboard_archetype == "client" else user.project_flags,
         "role": {
             "id": str(user.role.id),
             "slug": user.role.slug,

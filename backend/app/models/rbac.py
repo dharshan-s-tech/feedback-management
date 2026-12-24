@@ -87,6 +87,7 @@ class User(Base):
     # Permissions of this person on top of the role; only administrators can change them
     granted_permissions: Mapped[List[str]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
     preferences: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    project_flags: Mapped[list[int]] = mapped_column(JSONB, nullable=False, default=list)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     # False only for self-registered accounts that have not opened their confirmation link yet
     email_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
@@ -127,6 +128,7 @@ class Team(Base):
     lead_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
+    project_flags: Mapped[list[int]] = mapped_column(JSONB, nullable=False, default=list)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False

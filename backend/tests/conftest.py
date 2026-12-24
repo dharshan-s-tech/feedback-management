@@ -104,6 +104,8 @@ async def prepare_isolated_test_db():
 
         db.add(ProjectMembership(project_id=p_ext_a.id, user_id=client_a.id, assigned_by_id=sa.id))
         db.add(ProjectTeam(project_id=p_ext_a.id, team_id=team.id, assigned_by_id=sa.id))
+        from app.services.project_flag_service import sync_project_flags
+        await sync_project_flags(db)
 
         db.add_all([
             ProjectModule(project_id=p_ext_a.id, name="Public Module A", visibility="all", sort_order=1),

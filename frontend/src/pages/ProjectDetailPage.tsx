@@ -7,7 +7,7 @@ import { landingRoute } from '../lib/access';
 import { useOptions } from '../lib/options';
 import { useStaggerEntrance, useTabPanelTransition } from '../lib/motion';
 import { useAuth } from '../context/AuthContext';
-import { QueryCard, SpaceBadge } from '../components/Feedback';
+import { FlagBadge, QueryCard, SpaceBadge } from '../components/Feedback';
 import { ProjectHealth } from '../components/ProjectHealth';
 import { ProjectSetup } from '../components/ProjectSetup';
 import { SlaTimerList, SlaTimersModal } from '../components/SlaControls';
@@ -71,6 +71,7 @@ export const ProjectDetailPage: React.FC<{
             <Link to={landingRoute(archetype)} className="btn-secondary" style={{ padding: '4px 10px', fontSize: '12px', textDecoration: 'none' }}>
               <ArrowLeft size={13} /> Back
             </Link>
+            <FlagBadge flag={project.project_flag} />
             <span className="font-mono" style={{ fontSize: '12px', fontWeight: 700, color: 'var(--primary)' }}>{project.code}</span>
             <SpaceBadge space={project.space_type} />
             <span className={`badge ${project.status === 'at_risk' ? 'badge-critical' : 'badge-resolved'}`}>{labelOf('project_statuses', project.status)}</span>

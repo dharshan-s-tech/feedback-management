@@ -8,12 +8,13 @@ import { useOptions } from '../lib/options';
 import { usePagedList } from '../lib/usePagedList';
 import { useAuth } from '../context/AuthContext';
 import { ListControls } from '../components/ListControls';
-import { QueryCard, SpaceBadge } from '../components/Feedback';
+import { FlagBadge, QueryCard, SpaceBadge } from '../components/Feedback';
 import { ProjectHealth } from '../components/ProjectHealth';
 import { Tabs } from '../components/Tabs';
 
 interface HubProjectCard {
   id: string;
+  project_flag: number;
   code: string;
   slug: string;
   name: string;
@@ -66,7 +67,8 @@ export const BusinessSupportHubPage: React.FC = () => {
           <div key={p.id} className="ops-card ops-card-lift bs-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
               <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px', flexWrap: 'wrap' }}>
+                  <FlagBadge flag={p.project_flag} />
                   <span className="font-mono" style={{ fontSize: '11.5px', fontWeight: 700, color: 'var(--primary)' }}>{p.code}</span>
                   <SpaceBadge space={p.space_type} />
                   <span className={`badge ${p.status === 'at_risk' ? 'badge-critical' : 'badge-resolved'}`}>

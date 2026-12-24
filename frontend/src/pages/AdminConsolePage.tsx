@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import { Edit3, FolderOpen, FolderPlus, Trash2 } from 'lucide-react';
 import { apiFetch, ProjectItem } from '../lib/api';
 import { useStaggerEntrance } from '../lib/motion';
-import { FormError, QueryCard, SpaceBadge } from '../components/Feedback';
+import { FlagBadge, FormError, QueryCard, SpaceBadge } from '../components/Feedback';
 import { useAuth } from '../context/AuthContext';
 import { useOptions } from '../lib/options';
 import { refreshTicketData } from '../lib/refresh';
@@ -94,7 +94,8 @@ export const AdminConsolePage: React.FC<{ onSelectTicket: (id: string) => void }
             <div key={p.id} className="ops-card ops-card-lift adm-anim" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '8px' }}>
                 <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '7px', marginBottom: '4px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '7px', marginBottom: '4px', flexWrap: 'wrap' }}>
+                    <FlagBadge flag={p.project_flag} />
                     <span className="font-mono" style={{ fontSize: '11.5px', fontWeight: 700, color: 'var(--primary)' }}>{p.code}</span>
                     <SpaceBadge space={p.space_type} />
                     {p.status !== 'active' && <span className="badge badge-high">{labelOf('project_statuses', p.status)}</span>}

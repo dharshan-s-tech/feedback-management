@@ -34,13 +34,13 @@ curl http://localhost:5173/api/v1/health
 
 `/api/v1/health` answers 503 while PostgreSQL or Redis is unreachable. `/api/v1/health/live` only says that the process runs.
 
-Production setup, HTTPS and upgrades: [README](../README.md#production-deployment).
+Production setup, HTTPS and upgrades: [README](../../README.md#production-deployment).
 
 ---
 
 ## 3. Settings
 
-[`.env.example`](../.env.example) explains the settings for a deployment, and `backend/app/core/config.py` holds all of them with their defaults. In production the API refuses to start with missing, weak or example secrets.
+[`.env.example`](../../.env.example) explains the settings for a deployment, and `backend/app/core/config.py` holds all of them with their defaults. In production the API refuses to start with missing, weak or example secrets.
 
 Settings for load:
 
@@ -57,6 +57,6 @@ Settings for load:
 
 ## 4. Backups and Scaling
 
-- The `backup` service saves the database and the evidence files, encrypted. Commands for backup and restore: [README](../README.md#backup-and-restore).
+- The `backup` service saves the database and the evidence files, encrypted. Commands for backup and restore: [README](../../README.md#backup-and-restore).
 - Sessions live in cookies and Redis, so several `backend` containers can run next to each other. They need the same evidence volume.
 - Only the `migrate` service changes the database schema. Do not run migrations from several containers at once.

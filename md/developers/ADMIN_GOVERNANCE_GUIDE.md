@@ -30,7 +30,8 @@ Opsdesk enforces a strict boundary between two project spaces:
 ### Approving Registrations, Users & Teams (`/people`)
 - New self-registered **Developers** and **Business Support** users enter a **Pending Staff Registrations** queue (`is_active = false`). Review and click **Approve & Activate** before they can sign in.
 - Create users with both **Work Email** and an optional **User ID** (`username`), update access overrides, deactivate/activate, or **Delete** accounts below your rank (`DELETE /rbac/users/{id}`; not your own, and never the last Super Admin).
-- Create or **Delete** multi-discipline teams (`DELETE /rbac/teams/{id}`) under the **Teams** tab.
+- Filter both **Users** and **Teams** by **Project Flag** (`#1`, `#2`, ...) directly in the UI or via `?project_flag=<n>` API queries (`users.project_flags` and `teams.project_flags` mirror `projects.project_flag` in PostgreSQL).
+- Create, **Edit** (`PATCH /rbac/teams/{id}` — name, type, description, team lead, and member roster), or **Delete** multi-discipline teams (`DELETE /rbac/teams/{id}`) under the **Teams** tab.
 - Set `seniority` (`lead`, `senior`, `junior`, `na`) and `reports_to` chains.
 
 ### Hierarchy Rank Guardrail (`1–100`)

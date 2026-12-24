@@ -13,6 +13,10 @@ export const FormError: React.FC<{ message?: string | null }> = ({ message }) =>
 export const SpaceBadge: React.FC<{ space: SpaceType | null }> = ({ space }) =>
   space && <span className={`badge ${space === 'external' ? 'badge-progress' : 'badge-medium'}`}>{space.toUpperCase()}</span>;
 
+/** The short number of a project; clients do not get one. */
+export const FlagBadge: React.FC<{ flag: number | null }> = ({ flag }) =>
+  flag !== null && <span className="badge badge-medium font-mono" style={{ fontSize: '10.5px', whiteSpace: 'nowrap' }}>Flag {flag}</span>;
+
 interface QueryState {
   isLoading: boolean;
   error: Error | null;

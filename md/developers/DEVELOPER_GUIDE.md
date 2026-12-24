@@ -36,7 +36,7 @@ cd frontend && npm run lint && npm run build
 cd backend && python -m pytest tests
 ```
 
-See [CONTRIBUTING.md](../CONTRIBUTING.md) for the test database.
+See [CONTRIBUTING.md](../../CONTRIBUTING.md) for the test database.
 
 ---
 
@@ -65,7 +65,7 @@ See [CONTRIBUTING.md](../CONTRIBUTING.md) for the test database.
 | `context/` | Signed-in user and theme |
 | `assets/`, `public/` | Logos and favicon |
 
-UI rules and the list of shared parts: [FRONTEND_CHANGES.md](FRONTEND_CHANGES.md).
+UI rules and the list of shared parts: [FRONTEND_CHANGES.md](../FRONTEND_CHANGES.md).
 
 ---
 

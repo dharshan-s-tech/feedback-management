@@ -4,7 +4,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Layers, Plus } from 'lucide-react';
 import { apiFetch, ProjectItem, TicketRow } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
-import { QueryCard, SpaceBadge, TableNote } from '../components/Feedback';
+import { FlagBadge, QueryCard, SpaceBadge, TableNote } from '../components/Feedback';
 import { BreachedCount, SlaAlerts, SlaBadge } from '../components/SlaControls';
 import { useStaggerEntrance } from '../lib/motion';
 import { useOptions } from '../lib/options';
@@ -55,7 +55,10 @@ export const DeveloperWorkspacePage: React.FC<{ onSelectTicket: (id: string) => 
           {projects.map((p) => (
             <div key={p.id} className="ops-card ops-card-lift dev-anim" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span className="font-mono" style={{ fontSize: '11.5px', fontWeight: 700, color: 'var(--primary)' }}>{p.code}</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <FlagBadge flag={p.project_flag} />
+                  <span className="font-mono" style={{ fontSize: '11.5px', fontWeight: 700, color: 'var(--primary)' }}>{p.code}</span>
+                </div>
                 <SpaceBadge space={p.space_type} />
               </div>
               <div style={{ fontSize: '16px', fontWeight: 700 }}>{p.name}</div>

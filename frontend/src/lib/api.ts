@@ -62,6 +62,7 @@ export interface ProjectStats {
 
 export interface ProjectItem {
   id: string;
+  project_flag: number | null; // null for clients
   code: string;
   slug: string;
   name: string;

@@ -80,11 +80,12 @@ erDiagram
 | `backup_assignee_id` | `UUID` | `FK -> users.id (SET NULL), NULL` | Backup coverage user when on leave |
 | `preferences` | `JSONB` | `NOT NULL, default={}` | Stores UI prefs, `theme`, `job_title`, `phone`, `timezone`, `status_note`, `column_filters` |
 | `granted_permissions` | `JSONB` | `NOT NULL, default=[]` | Permissions of this person on top of the role; ignored for clients |
+| `project_flags` | `JSONB` | `NOT NULL, default=[]` | Cached sorted integer list of assigned `projects.project_flag` values (from `project_memberships` and `team_memberships -> project_teams`) |
 | `is_active` | `BOOLEAN` | `NOT NULL, default=True` | `False` for pending self-registered staff awaiting admin approval |
 | `created_at` / `updated_at` | `TIMESTAMPTZ` | `NOT NULL` | Managed timestamps |
 
 ### `teams` & `team_memberships`
-- **`teams`**: `id (UUID PK)`, `name (VARCHAR(120) UNIQUE NOT NULL)`, `team_type (VARCHAR(32))` (`developer | business_support | admin | qa | mixed`), `description (TEXT NULL)`, `lead_user_id (FK -> users.id SET NULL)`, `is_active (BOOLEAN)`, `created_at`.
+- **`teams`**: `id (UUID PK)`, `name (VARCHAR(120) UNIQUE NOT NULL)`, `team_type (VARCHAR(32))` (`developer | business_support | admin | qa | mixed`), `description (TEXT NULL)`, `lead_user_id (FK -> users.id SET NULL)`, `project_flags (JSONB NOT NULL default=[])` (cached sorted `projects.project_flag` list from `project_teams`), `is_active (BOOLEAN)`, `created_at`.
 - **`team_memberships`**: Composite PK `(team_id FK -> teams.id CASCADE, user_id FK -> users.id CASCADE)`, `team_role (VARCHAR(32), default='member')`, `added_at`, unique constraint `uq_team_user`.
 
 ---
@@ -95,6 +96,7 @@ erDiagram
 | Column | Type | Constraints / Default | Notes |
 | :--- | :--- | :--- | :--- |
 | `id` | `UUID` | `PK` | Project identifier |
+| `project_flag` | `INTEGER` | `Identity(start=1), UNIQUE, NOT NULL, INDEX` | Sequential numeric project flag (`1`, `2`, `3`...) mirrored into `users.project_flags` and `teams.project_flags` for fast SQL lookup |
 | `code` | `VARCHAR(24)` | `UNIQUE, NOT NULL, INDEX` | Short prefix e.g. `CAG`, `DSA` |
 | `slug` | `VARCHAR(160)` | `UNIQUE, NOT NULL, INDEX` | URL slug derived from `name` e.g. `cag_v2`, `dsa_v1` |
 | `name` | `VARCHAR(140)` | `NOT NULL` | Project title e.g. `CAG_v2` |
@@ -182,3 +184,23 @@ erDiagram
 - The schema changes only through Alembic (`backend/alembic/versions/`). Startup adds missing roles, permissions and default statuses.
 
 This page lists the main columns; the models in `backend/app/models/` are authoritative.
+
+---
+
+## 7. Database Migration & Schema Changelog (Alembic)
+
+The `migrate` service runs `alembic upgrade head` before the application starts:
+
+| Revision ID | File | Parent | Schema / Data Changes |
+| :--- | :--- | :--- | :--- |
+| **`16f3f2f04733`** | `16f3f2f04733_initial_dynamic_platform.py` | — | Creates all 21 initial Opsdesk v3.0 tables (`roles`, `permissions`, `role_permissions`, `users`, `teams`, `team_memberships`, `projects`, `project_teams`, `project_memberships`, `project_modules`, `project_categories`, `workflow_statuses`, `tickets`, `ticket_comments`, `meeting_notes`, `meeting_note_tickets`, `attachments`, `email_routing_rules`, `source_mailboxes`, `email_delivery_logs`, `audit_logs`). |
+| **`a8d3c9f12b40`** | `a8d3c9f12b40_add_user_username.py` | `16f3f2f04733` | Adds unique indexed `users.username` (`VARCHAR(64)`) to support dual **Work Email or User ID** authentication and backfills existing users cleanly. |
+| **`c3f9e1a48b21`** | `c3f9e1a48b21_add_project_slug.py` | `a8d3c9f12b40` | Adds unique indexed `projects.slug` (`VARCHAR(160)`) generated from `projects.name` (e.g., `CAG_v2` -> `cag_v2`), enabling readable `/projects/:projectSlug` URLs while preserving UUID backwards compatibility. |
+| **`d7a4c2e91f05`** | `d7a4c2e91f05_add_ticket_sla_fields.py` | `c3f9e1a48b21` | Adds `tickets.sla_minutes` (`INT NULL`), indexed `tickets.sla_due_at` (`TIMESTAMPTZ NULL`), and `tickets.sla_breached_at` (`TIMESTAMPTZ NULL`) to support per-ticket SLA countdowns, live `BREACHED` alerts, and historical breach retention on close. Per-project severity SLA timers are stored inside `projects.custom_settings["sla_minutes"]` (`JSONB`). |
+| **`e4b8c1f29a10`** | `e4b8c1f29a10_add_project_flags.py` | `d7a4c2e91f05` | Adds `projects.project_flag` (`Identity(start=1)`, unique integer `1, 2...`), `users.project_flags` (`JSONB`), and `teams.project_flags` (`JSONB`), backfilling all existing rows and keeping `users`/`teams` flags automatically synchronized in PostgreSQL via `services/project_flag_service.py` whenever project or team memberships change. |
+| **`c4e7b2d91a55`** | `c4e7b2d91a55_production_hardening.py` | `a8d3c9f12b40` | Email verification, session versions, approval state, email outbox and the hash chain of the audit log. |
+| **`d5f1a93e7c28`** | `d5f1a93e7c28_two_factor_and_mailbox_sync.py` | `c4e7b2d91a55` | Two-factor sign-in and mailbox polling. |
+| **`e6a2b4c8d013`** | `e6a2b4c8d013_module_detail_field.py` | `d5f1a93e7c28` | One extra detail field per module. |
+| **`f7b3c5d9e024`** | `f7b3c5d9e024_merge_slug_and_extra_permissions.py` | `e6a2b4c8d013`, `c3f9e1a48b21` | Joins both branches and moves personal permissions from `users.preferences` to `users.granted_permissions`. |
+| **`a9c4e6f8b035`** | `a9c4e6f8b035_merge_ticket_sla.py` | `f7b3c5d9e024`, `d7a4c2e91f05` | Joins both branches, no schema change. |
+| **`b5d7f9a1c246`** | `b5d7f9a1c246_merge_project_flags.py` | `a9c4e6f8b035`, `e4b8c1f29a10` | Joins both branches, no schema change. |

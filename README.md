@@ -65,16 +65,30 @@ flowchart LR
 
 ## Documentation Hub (`/md`)
 
-| Document | Description | Link |
-| :--- | :--- | :--- |
-| **Project Flow** | End-to-end onboarding, ticket lifecycle, status flags, and email ingestion sequence | [md/PROJECT_FLOW.md](md/PROJECT_FLOW.md) |
-| **System Architecture** | Stack breakdown, Docker topology, FastAPI modules, ER diagram, and security model | [md/ARCHITECTURE.md](md/ARCHITECTURE.md) |
-| **Target Audience** | Internal/External spaces, stakeholder personas, and dynamic role hierarchy matrix | [md/TARGET_AUDIENCE.md](md/TARGET_AUDIENCE.md) |
-| **BRD** | Business objectives, problem statement, scope boundaries, and governance constraints | [md/BRD.md](md/BRD.md) |
-| **Production Readiness** | Findings, what was fixed, launch checklist and known limits | [md/PRODUCTION_READINESS.md](md/PRODUCTION_READINESS.md) |
-| **FRD** | Detailed functional specifications (`FR-1` through `FR-6`) across all modules | [md/FRD.md](md/FRD.md) |
-| **Guides** | For [administrators](md/ADMIN_GOVERNANCE_GUIDE.md), [support and developers](md/INTERNAL_OPERATIONS_PLAYBOOK.md) and [clients](md/CLIENT_USER_GUIDE.md) | |
-| **For developers** | [Code map](md/DEVELOPER_GUIDE.md), [database](md/DATABASE_SCHEMA.md), [technology](md/TECH_STACK.md), [deployment](md/DEVOPS_DEPLOYMENT.md), [UI changes](md/FRONTEND_CHANGES.md) | |
+Documentation is organized into two folders: **Developer & Technical Docs** ([`md/developers/`](md/developers/README.md)) and **Client & Stakeholder Docs** ([`md/clients/`](md/clients/README.md)).
+
+### For Developers, Architects & Operations ([`md/developers/`](md/developers/))
+| Document | Audience | Description | Link |
+| :--- | :--- | :--- | :--- |
+| **Database Schema & Migrations** | Devs, DBAs, Architects | All 21 PostgreSQL tables, Alembic migration changelog, pool/TTL settings & Redis wiring | [md/developers/DATABASE_SCHEMA.md](md/developers/DATABASE_SCHEMA.md) |
+| **Tech Stack & Roles** | Leadership, Devs, Architects | Every frontend, backend, database, security & DevOps tool and its exact role | [md/developers/TECH_STACK.md](md/developers/TECH_STACK.md) |
+| **System Architecture** | Architects, Tech Leads | Stack breakdown, modular backend/frontend layout, security & concurrency model | [md/developers/ARCHITECTURE.md](md/developers/ARCHITECTURE.md) |
+| **Developer Onboarding Guide** | Engineers | Local setup, tests, parallel module ownership map & coding guardrails | [md/developers/DEVELOPER_GUIDE.md](md/developers/DEVELOPER_GUIDE.md) |
+| **DevOps & Deployment Guide** | DevOps, SRE | Docker Compose topology, `.env` config, pooling, backups & scaling | [md/developers/DEVOPS_DEPLOYMENT.md](md/developers/DEVOPS_DEPLOYMENT.md) |
+| **Internal Operations Playbook** | Business Support, Devs, QA | Triage workflow, BS Translated Briefs, SLA alerts, blockers & meetings | [md/developers/INTERNAL_OPERATIONS_PLAYBOOK.md](md/developers/INTERNAL_OPERATIONS_PLAYBOOK.md) |
+| **Admin & Manager Governance** | Managers, Admins, Super Admins | Internal/External spaces, custom roles matrix, SLA timers & audit recovery | [md/developers/ADMIN_GOVERNANCE_GUIDE.md](md/developers/ADMIN_GOVERNANCE_GUIDE.md) |
+| **FRD** | Engineering, QA, PMs | Detailed functional specifications (`FR-1` through `FR-6`) | [md/developers/FRD.md](md/developers/FRD.md) |
+| **Security & Feature Evaluation** | Tech Leads, Admins | Review of external branch fixes (required vs. optional/deferred changes) | [md/developers/SECURITY_AND_FEATURE_EVALUATION_REPORT.md](md/developers/SECURITY_AND_FEATURE_EVALUATION_REPORT.md) |
+
+### For Clients & Stakeholders ([`md/clients/`](md/clients/))
+| Document | Audience | Description | Link |
+| :--- | :--- | :--- | :--- |
+| **Client User Guide** | Client Stakeholders, SPOCs | Registration, raising feedback, client status labels, sorting & Excel exports | [md/clients/CLIENT_USER_GUIDE.md](md/clients/CLIENT_USER_GUIDE.md) |
+| **Project Flow** | All Stakeholders, Faculty | End-to-end onboarding, ticket lifecycle, SLA rules, and role workflows | [md/clients/PROJECT_FLOW.md](md/clients/PROJECT_FLOW.md) |
+| **Target Audience** | Product, Leadership | Internal/External spaces, stakeholder personas, and dynamic role hierarchy | [md/clients/TARGET_AUDIENCE.md](md/clients/TARGET_AUDIENCE.md) |
+| **BRD** | Business Sponsors, PMs | Business objectives, problem statement, scope boundaries, and governance | [md/clients/BRD.md](md/clients/BRD.md) |
+
+More: [Production readiness](md/PRODUCTION_READINESS.md) (what was fixed, launch checklist, known limits) and [UI changes](md/FRONTEND_CHANGES.md).
 
 ---
 

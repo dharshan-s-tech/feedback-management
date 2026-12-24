@@ -107,7 +107,7 @@ export const ProjectSetup: React.FC<ProjectSetupProps> = ({ project, tab }) => {
   const refresh = (...keys: string[]) => Promise.all(keys.map((key) => queryClient.invalidateQueries({ queryKey: [key] })));
   const refreshTaxonomy = () => refresh('modules', 'categories', 'ticket-schema');
   // Who can be assigned and what people see depends on the members
-  const refreshMembers = () => refresh('project-members', 'projects', 'project-detail', 'ticket-schema', 'bs-hub');
+  const refreshMembers = () => refresh('project-members', 'rbac-users', 'rbac-teams', 'projects', 'project-detail', 'ticket-schema', 'bs-hub');
 
   const loadError = [modsQuery, catsQuery, membersQuery, usersQuery, teamsQuery, rolesQuery].find((q) => q.error)?.error;
 

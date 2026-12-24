@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { UserPlus, UserRound, Users } from 'lucide-react';
-import { apiFetch } from '../lib/api';
+import { apiFetch, ProjectItem } from '../lib/api';
 import { RoleRow, TeamRow, UserRow } from '../lib/people';
 import { useOptions } from '../lib/options';
 import { refreshTicketData } from '../lib/refresh';
@@ -27,6 +27,7 @@ export const PeopleAndTeamsPage: React.FC = () => {
   // null = closed, 'new' = create, otherwise the entry to edit
   const [userModal, setUserModal] = useState<UserRow | 'new' | null>(null);
   const [teamModal, setTeamModal] = useState<TeamRow | 'new' | null>(null);
+  const [flag, setFlag] = useState('');
   const [msg, setMsg] = useState('');
 
   const usersQuery = useQuery({
@@ -42,13 +43,21 @@ export const PeopleAndTeamsPage: React.FC = () => {
     queryFn: () => apiFetch<{ data: RoleRow[] }>('/rbac/roles'),
   });
 
+  const projectsQuery = useQuery({
+    queryKey: ['projects'],
+    queryFn: () => apiFetch<{ data: ProjectItem[] }>('/projects'),
+  });
+
+  const projects = projectsQuery.data?.data || [];
+  const codeOf = new Map(projects.map((p) => [p.project_flag, p.code]));
+  const inProject = (row: { project_flags: number[] }) => !flag || row.project_flags.includes(Number(flag));
   const users = usersQuery.data?.data || [];
   const teams = teamsQuery.data?.data || [];
   const roles = rolesQuery.data?.data || [];
   const pendingUsers = users.filter((u) => u.pending_approval);
   const staff = users.filter((u) => u.is_active && u.role.dashboard_archetype !== 'client');
-  const userList = usePagedList(users, (u) => `${u.name} ${u.username ?? ''} ${u.email} ${u.role.name} ${stateOf(u)}`);
-  const teamList = usePagedList(teams, (t) => `${t.name} ${labelOf('team_types', t.team_type)} ${t.members.map((m) => m.name).join(' ')}`);
+  const userList = usePagedList(users.filter(inProject), (u) => `${u.name} ${u.username ?? ''} ${u.email} ${u.role.name} ${stateOf(u)}`);
+  const teamList = usePagedList(teams.filter(inProject), (t) => `${t.name} ${labelOf('team_types', t.team_type)} ${t.members.map((m) => m.name).join(' ')}`);
   const animRef = useStaggerEntrance('.ppl-anim', [tab]);
 
   // Names and memberships are shown on many pages
@@ -118,10 +127,16 @@ export const PeopleAndTeamsPage: React.FC = () => {
         </div>
 
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          {projects.length > 0 && (
+            <select aria-label="Project flag" value={flag} onChange={(e) => { setFlag(e.target.value); userList.setPage(1); teamList.setPage(1); }} style={{ height: '36px', maxWidth: '230px', padding: '0 10px', fontSize: '12.5px' }}>
+              <option value="">All project flags</option>
+              {projects.map((p) => <option key={p.id} value={String(p.project_flag)}>Flag {p.project_flag}: {p.name} ({p.code})</option>)}
+            </select>
+          )}
           <Tabs
             items={[
-              { key: 'users', label: `Users (${users.length})`, icon: UserRound },
-              { key: 'teams', label: `Teams (${teams.length})`, icon: Users },
+              { key: 'users', label: `Users (${users.filter(inProject).length})`, icon: UserRound },
+              { key: 'teams', label: `Teams (${teams.filter(inProject).length})`, icon: Users },
             ]}
             value={tab}
             onChange={setTab}
@@ -173,10 +188,10 @@ export const PeopleAndTeamsPage: React.FC = () => {
           <div className="ops-card ppl-anim" style={{ padding: 0, overflowX: 'auto' }}>
             <table className="ops-table">
               <thead>
-                <tr><th>Name</th><th>Email</th><th>Role</th><th>Seniority</th><th>Reports To</th><th>Status</th><th>2FA</th><th>Active Tickets</th><th></th></tr>
+                <tr><th>Name</th><th>Email</th><th>Role</th><th>Project Flags</th><th>Seniority</th><th>Reports To</th><th>Status</th><th>2FA</th><th>Active Tickets</th><th></th></tr>
               </thead>
               <tbody>
-                <TableNote colSpan={9} query={usersQuery} isEmpty={userList.visible.length === 0} empty="No matching users." />
+                <TableNote colSpan={10} query={usersQuery} isEmpty={userList.visible.length === 0} empty="No matching users." />
                 {userList.visible.map((u) => (
                   <tr key={u.id}>
                     <td>
@@ -188,6 +203,7 @@ export const PeopleAndTeamsPage: React.FC = () => {
                       <span className="badge badge-progress">{u.role.name}</span>
                       {u.granted_permissions.length > 0 && <div style={{ fontSize: '11px', color: 'var(--text-subtle)', marginTop: '3px' }}>+{u.granted_permissions.length} personal</div>}
                     </td>
+                    <td><ProjectFlags flags={u.project_flags} codeOf={codeOf} /></td>
                     <td>{labelOf('seniorities', u.seniority)}</td>
                     <td>{u.reports_to_name || '—'}</td>
                     <td><span className={`badge ${u.is_active ? 'badge-resolved' : u.pending_approval ? 'badge-high' : 'badge-medium'}`}>{stateOf(u)}</span></td>
@@ -223,9 +239,9 @@ export const PeopleAndTeamsPage: React.FC = () => {
           <ListControls list={teamList} placeholder="Search team, type or member" />
           <div className="ops-card ppl-anim" style={{ padding: 0, overflowX: 'auto' }}>
             <table className="ops-table">
-              <thead><tr><th>Team Name</th><th>Type</th><th>Lead</th><th>Members</th><th></th></tr></thead>
+              <thead><tr><th>Team Name</th><th>Type</th><th>Project Flags</th><th>Lead</th><th>Members</th><th></th></tr></thead>
               <tbody>
-                <TableNote colSpan={5} query={teamsQuery} isEmpty={teamList.visible.length === 0} empty={teams.length ? 'No matching teams.' : 'No teams created yet.'} />
+                <TableNote colSpan={6} query={teamsQuery} isEmpty={teamList.visible.length === 0} empty={teams.length ? 'No matching teams.' : 'No teams created yet.'} />
                 {teamList.visible.map((t) => (
                   <tr key={t.id}>
                     <td>
@@ -233,6 +249,7 @@ export const PeopleAndTeamsPage: React.FC = () => {
                       {t.description && <div style={{ fontSize: '11.5px', color: 'var(--text-subtle)' }}>{t.description}</div>}
                     </td>
                     <td><span className="badge badge-medium">{labelOf('team_types', t.team_type)}</span></td>
+                    <td><ProjectFlags flags={t.project_flags} codeOf={codeOf} /></td>
                     <td>{t.members.find((m) => m.user_id === t.lead_user_id)?.name || '—'}</td>
                     <td>{t.members.map((m) => m.name).join(', ') || '—'}</td>
                     <td>
@@ -280,5 +297,12 @@ export const PeopleAndTeamsPage: React.FC = () => {
     </div>
   );
 };
+
+const ProjectFlags: React.FC<{ flags: number[]; codeOf: Map<number | null, string> }> = ({ flags, codeOf }) =>
+  flags.length === 0 ? '—' : (
+    <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+      {flags.map((f) => <span key={f} className="badge badge-medium font-mono" style={{ fontSize: '10.5px', whiteSpace: 'nowrap' }}>#{f} {codeOf.get(f)}</span>)}
+    </div>
+  );
 
 const stateOf = (u: UserRow) => (u.is_active ? 'Active' : u.pending_approval ? 'Pending' : 'Deactivated');

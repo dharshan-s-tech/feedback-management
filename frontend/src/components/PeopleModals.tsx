@@ -181,7 +181,7 @@ export const TeamModal: React.FC<{ team?: TeamRow; staff: UserRow[]; onClose: ()
         member_user_ids: memberIds,
         lead_user_id: leadId || null,
       });
-      if (team) await apiFetch(`/rbac/teams/${team.id}/members`, { method: 'PUT', body });
+      if (team) await apiFetch(`/rbac/teams/${team.id}`, { method: 'PATCH', body });
       else await apiFetch('/rbac/teams', { method: 'POST', body });
       await onSaved();
     });

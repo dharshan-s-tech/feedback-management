@@ -15,6 +15,7 @@ export interface UserRow {
   two_factor_enabled: boolean;
   can_manage: boolean;
   granted_permissions: string[];
+  project_flags: number[];
   role: { id: string; name: string; dashboard_archetype: string };
 }
 
@@ -24,6 +25,7 @@ export interface TeamRow {
   team_type: string;
   description: string | null;
   lead_user_id: string | null;
+  project_flags: number[];
   members: Array<{ user_id: string; name: string; team_role: string }>;
 }
 

@@ -4,7 +4,7 @@ import re
 import uuid
 from typing import Any, List, Optional
 
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, event, func
+from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Identity, Integer, String, Text, UniqueConstraint, event, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -20,6 +20,7 @@ class Project(Base):
     __tablename__ = "projects"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    project_flag: Mapped[int] = mapped_column(Integer, Identity(start=1), unique=True, nullable=False, index=True)
     code: Mapped[str] = mapped_column(String(24), unique=True, nullable=False, index=True)
     slug: Mapped[str] = mapped_column(String(160), unique=True, nullable=False, index=True)  # address of its page
     name: Mapped[str] = mapped_column(String(140), nullable=False)

@@ -44,11 +44,15 @@ from app.models.project import slugify_project_name
 from app.modules.evidence_vault.router import vault_path
 from app.services import sla_service
 from app.services.audit_service import record_audit
+from app.services.project_flag_service import sync_project_flag_sequence, sync_project_flags
 from app.services.ticket_service import FIELD_PERMISSIONS
 
 logger = logging.getLogger("opsdesk.projects")
 
 router = APIRouter(tags=["Spaces, Projects, Taxonomies & Statuses"])
+
+
+MAX_PROJECT_FLAG = 999_999
 
 
 class ProjectCreate(BaseModel):
@@ -58,6 +62,7 @@ class ProjectCreate(BaseModel):
     client_org_name: Optional[str] = Field(None, max_length=140)
     description: Optional[str] = None
     health_summary: Optional[str] = None
+    project_flag: Optional[int] = Field(None, ge=1, le=MAX_PROJECT_FLAG)  # default: the next free number
     team_ids: List[uuid.UUID] = Field(default_factory=list)
     initial_modules: List[str] = Field(default_factory=list)
     initial_categories: List[str] = Field(default_factory=list)
@@ -70,6 +75,7 @@ class ProjectUpdate(BaseModel):
     description: Optional[str] = None
     status: Optional[str] = Field(None, pattern=one_of(PROJECT_STATUSES))
     health_summary: Optional[str] = None
+    project_flag: Optional[int] = Field(None, ge=1, le=MAX_PROJECT_FLAG)
     custom_settings: Optional[Dict[str, Any]] = None
     sla_minutes: Optional[Dict[str, Optional[int]]] = None  # per severity; null removes a timer
 
@@ -247,11 +253,17 @@ async def _project_teams(db: AsyncSession, project_ids: List[uuid.UUID]) -> Dict
     return teams
 
 
+async def _assert_flag_is_free(db: AsyncSession, flag: int) -> None:
+    if (await db.execute(select(Project.id).where(Project.project_flag == flag))).first():
+        raise HTTPException(status_code=400, detail=f"Project flag {flag} is already in use")
+
+
 def _serialize_project(
     p: Project, is_client: bool, stats: Dict[str, int], teams: List[Dict[str, str]]
 ) -> Dict[str, Any]:
     return {
         "id": str(p.id),
+        "project_flag": None if is_client else p.project_flag,
         "code": p.code,
         "slug": p.slug,
         "name": p.name,
@@ -278,7 +290,7 @@ async def list_projects(
     stmt = await get_accessible_projects_query(db, user)
     if space_type:
         stmt = stmt.where(Project.space_type == space_type)
-    stmt = stmt.order_by(Project.space_type.asc(), Project.name.asc())
+    stmt = stmt.order_by(Project.project_flag.asc())
     projects = (await db.execute(stmt)).scalars().all()
 
     role, _ = await get_effective_role_and_permissions(db, user)
@@ -299,6 +311,10 @@ async def create_project(
     dup = await db.execute(select(Project).where(Project.code == clean_code))
     if dup.scalar_one_or_none():
         raise HTTPException(status_code=400, detail=f"Project code '{clean_code}' already exists")
+    chosen_flag = {}
+    if payload.project_flag is not None:
+        await _assert_flag_is_free(db, payload.project_flag)
+        chosen_flag["project_flag"] = payload.project_flag
 
     proj = Project(
         code=clean_code,
@@ -313,13 +329,18 @@ async def create_project(
             sla_service.SETTINGS_KEY: sla_service.merge_timers({}, payload.sla_minutes or {}),
         },
         created_by_id=actor.id,
+        **chosen_flag,
     )
     db.add(proj)
     await db.flush()
+    if chosen_flag:
+        await sync_project_flag_sequence(db)
 
     for tid in dict.fromkeys(payload.team_ids):
         await validate_team(db, tid)
         db.add(ProjectTeam(project_id=proj.id, team_id=tid, assigned_by_id=actor.id))
+    if payload.team_ids:
+        await sync_project_flags(db)
 
     for idx, mod_name in enumerate(_unique_names(payload.initial_modules), start=1):
         if mod_name.strip():
@@ -337,10 +358,10 @@ async def create_project(
         entity_type="project",
         entity_id=str(proj.id),
         project_id=proj.id,
-        what_changed=f"Created {proj.space_type} project '{proj.name}' ({proj.code})",
+        what_changed=f"Created {proj.space_type} project '{proj.name}' ({proj.code}, flag {proj.project_flag})",
     )
     await db.commit()
-    return {"status": "success", "project": {"id": str(proj.id), "code": proj.code, "slug": proj.slug, "name": proj.name}}
+    return {"status": "success", "project": {"id": str(proj.id), "project_flag": proj.project_flag, "code": proj.code, "slug": proj.slug, "name": proj.name}}
 
 
 @router.get("/projects/{project_ref}")
@@ -407,6 +428,11 @@ async def update_project(
         proj.status = payload.status
     if "health_summary" in payload.model_fields_set:
         proj.health_summary = payload.health_summary
+    if payload.project_flag is not None and payload.project_flag != proj.project_flag:
+        await _assert_flag_is_free(db, payload.project_flag)
+        proj.project_flag = payload.project_flag
+        await sync_project_flags(db)
+        await sync_project_flag_sequence(db)
     if payload.custom_settings is not None or payload.sla_minutes is not None:
         custom = dict(payload.custom_settings or {})
         timers = sla_service.merge_timers(sla_service.project_timers(proj), custom.pop(sla_service.SETTINGS_KEY, None) or {})
@@ -423,7 +449,7 @@ async def update_project(
         what_changed=f"Updated project '{proj.name}' ({', '.join(sorted(payload.model_fields_set)) or 'no fields'})",
     )
     await db.commit()
-    return {"status": "success", "project": {"id": str(proj.id), "slug": proj.slug}}
+    return {"status": "success", "project": {"id": str(proj.id), "project_flag": proj.project_flag, "slug": proj.slug}}
 
 
 def _remove_files(storage_keys: List[str]) -> None:
@@ -472,6 +498,7 @@ async def delete_project(
     # Tickets first: they hold on to the project's own workflow statuses
     await db.execute(delete(Ticket).where(Ticket.project_id == proj.id))
     await db.execute(delete(Project).where(Project.id == proj.id))
+    await sync_project_flags(db)
     await db.commit()
     await asyncio.to_thread(_remove_files, files)
     return {"status": "success", "deleted_tickets": ticket_count}
@@ -499,6 +526,7 @@ async def assign_team_to_project(
     )
     if not dup.scalar_one_or_none():
         db.add(ProjectTeam(project_id=proj.id, team_id=team.id, assigned_by_id=user.id))
+        await sync_project_flags(db)
         await record_audit(
             db,
             actor=user,
@@ -528,6 +556,7 @@ async def remove_team_from_project(
     pt = res.scalar_one_or_none()
     if pt:
         await db.delete(pt)
+        await sync_project_flags(db)
         await record_audit(
             db,
             actor=user,
@@ -664,6 +693,7 @@ async def assign_member_to_project(
                 assigned_by_id=user.id,
             )
         )
+        await sync_project_flags(db)
 
     await record_audit(
         db,
@@ -701,6 +731,7 @@ async def remove_member_from_project(
         if target.id != user.id:
             assert_hierarchy_authority(user, target.role.hierarchy_rank, target)
         await db.delete(existing)
+        await sync_project_flags(db)
         await record_audit(
             db,
             actor=user,
@@ -1349,7 +1380,7 @@ async def get_business_support_hub(
     proj_stmt = await get_accessible_projects_query(db, user)
     if space_type:
         proj_stmt = proj_stmt.where(Project.space_type == space_type)
-    projects = (await db.execute(proj_stmt.order_by(Project.space_type.asc(), Project.name.asc()))).scalars().all()
+    projects = (await db.execute(proj_stmt.order_by(Project.project_flag.asc()))).scalars().all()
     proj_ids = [p.id for p in projects]
 
     summary_cards = []
@@ -1367,6 +1398,7 @@ async def get_business_support_hub(
 
             summary_cards.append({
                 "id": str(p.id),
+                "project_flag": p.project_flag,
                 "code": p.code,
                 "slug": p.slug,
                 "name": p.name,

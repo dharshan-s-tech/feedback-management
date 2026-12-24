@@ -33,7 +33,8 @@ Add a new entry at the top of [Changes](#changes) whenever the frontend changes.
 | 3. With edit screens, two-factor sign-in and mailboxes | `75db89e` (`opsdesk-v3`) | `frontend-3-v3.zip` |
 | 4. With the fixes of 2026-12-24 below | `d4a6fe1` | `frontend-4-current.zip` |
 | 5. With the project page merged from the `Dev` branch | `8b16960` | `frontend-5-merged.zip` |
-| 6. With the SLA timers merged from the `Dev` branch | the second merge commit of `origin/Dev` | `frontend-6-sla.zip` |
+| 6. With the SLA timers merged from the `Dev` branch | `069eac9` | `frontend-6-sla.zip` |
+| 7. With the project flags merged from the `Dev` branch | the third merge commit of `origin/Dev` | `frontend-7-flags.zip` |
 
 `backups/` is ignored by Git, so the zip files exist only on this computer. The commits are the lasting copy.
 
@@ -50,6 +51,15 @@ git restore --source=b289ef5 -- frontend/src/pages/ProfilePage.tsx
 Going back to version 1 or 2 as a whole also removes the screens for features the backend still has, such as entering a two-factor code. People with two-factor sign-in could then no longer sign in.
 
 ## Changes
+
+### 2026-12-24: Project flags, merged from the `Dev` branch (version 7)
+
+| Screen | Change |
+| :--- | :--- |
+| Projects, Project Pulse, developer home, project page | "Flag n" badge next to the project code |
+| People & Teams | Filter by project flag, and a Project Flags column for users and teams |
+
+Their new "Edit Team" window is not added a second time: our team window already changes the name, type, description, lead and members. It now uses their address `PATCH /rbac/teams/{id}`. Clients do not see flags.
 
 ### 2026-12-24: SLA timers, merged from the `Dev` branch (version 6)
 
