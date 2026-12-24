@@ -6,7 +6,7 @@ import { useOptions } from '../lib/options';
 import { personLabel } from '../lib/people';
 import { refreshTicketData } from '../lib/refresh';
 import { useAuth } from '../context/AuthContext';
-import { useModalEntrance } from '../lib/motion';
+import { useDialog } from '../lib/useDialog';
 import { CheckField, Field } from './Modal';
 import { FormError } from './Feedback';
 
@@ -49,7 +49,7 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
   onChanged,
 }) => {
   const { user, hasPermission } = useAuth();
-  const modalRef = useModalEntrance();
+  const modalRef = useDialog(onClose);
   const queryClient = useQueryClient();
   const isClient = user?.role.dashboard_archetype === 'client';
 
@@ -177,6 +177,10 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
     <div className="modal-overlay" onClick={onClose}>
       <div
         ref={modalRef}
+        role="dialog"
+        tabIndex={-1}
+        aria-modal="true"
+        aria-label={ticket?.subject ?? 'Ticket'}
         className="modal-content"
         onClick={(e) => e.stopPropagation()}
         style={{ maxWidth: '1040px', maxHeight: '92vh' }}
@@ -273,8 +277,8 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
                 )}
 
                 {ticket.client_status_note && (
-                  <div className="ops-card" style={{ borderColor: '#22c55e', padding: '14px' }}>
-                    <div style={{ fontSize: '11px', fontWeight: 700, textTransform: 'uppercase', color: '#22c55e', marginBottom: '6px' }}>
+                  <div className="ops-card" style={{ borderColor: 'var(--resolved-dot)', padding: '14px' }}>
+                    <div style={{ fontSize: '11px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--resolved-text)', marginBottom: '6px' }}>
                       {isClient ? 'Latest Update' : 'Client Status Update'}
                     </div>
                     <div style={{ fontSize: '13.5px' }}>{ticket.client_status_note}</div>
@@ -452,7 +456,7 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
                   <div style={{ padding: '10px', borderRadius: '8px', border: '1px solid var(--border-subtle)', backgroundColor: 'var(--bg-card-subtle)' }}>
                     <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontWeight: 600 }}>
                       <input type="checkbox" disabled={!can('is_blocked')} checked={triage.is_blocked} onChange={(e) => set({ is_blocked: e.target.checked })} />
-                      <ShieldAlert size={14} color="#ef4444" />
+                      <ShieldAlert size={14} color="var(--urgent-dot)" />
                       <span>Flag Ticket as Blocked</span>
                     </label>
                     {triage.is_blocked && (

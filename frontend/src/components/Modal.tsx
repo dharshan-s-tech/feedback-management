@@ -1,6 +1,6 @@
 import React, { useId } from 'react';
 import { X } from 'lucide-react';
-import { useModalEntrance } from '../lib/motion';
+import { useDialog } from '../lib/useDialog';
 import { FormError } from './Feedback';
 
 export const Modal: React.FC<{ title: string; onClose: () => void; maxWidth?: string; children: React.ReactNode }> = ({
@@ -9,13 +9,14 @@ export const Modal: React.FC<{ title: string; onClose: () => void; maxWidth?: st
   maxWidth = '520px',
   children,
 }) => {
-  const modalRef = useModalEntrance();
+  const modalRef = useDialog(onClose);
   const titleId = useId();
   return (
     <div className="modal-overlay" onClick={onClose}>
       <div
         ref={modalRef}
         role="dialog"
+        tabIndex={-1}
         aria-modal="true"
         aria-labelledby={titleId}
         className="modal-content"

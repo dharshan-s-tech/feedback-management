@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AuthProvider, useAuth } from './context/AuthContext';
@@ -9,7 +9,6 @@ import { LoginPage } from './pages/LoginPage';
 import { AdminConsolePage } from './pages/AdminConsolePage';
 import { BusinessSupportHubPage } from './pages/BusinessSupportHubPage';
 import { ClientPortalPage, DeveloperWorkspacePage } from './pages/RoleHomePages';
-import { FeedbackWorkspacePage } from './pages/FeedbackWorkspacePage';
 import { PeopleAndTeamsPage } from './pages/PeopleAndTeamsPage';
 import { SettingsAndLogsPage } from './pages/SettingsAndLogsPage';
 import { ProfilePage } from './pages/ProfilePage';
@@ -18,6 +17,11 @@ import { ResetPasswordPage } from './pages/ResetPasswordPage';
 import { VerifyEmailPage } from './pages/VerifyEmailPage';
 import { landingRoute, PAGE_PERMISSIONS } from './lib/access';
 import { ApiError, apiFetch, TicketRow } from './lib/api';
+
+// Brings the chart library with it, so it only loads when somebody opens the ticket list
+const FeedbackWorkspacePage = lazy(() =>
+  import('./pages/FeedbackWorkspacePage').then((m) => ({ default: m.FeedbackWorkspacePage }))
+);
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -147,7 +151,11 @@ const AuthenticatedApp: React.FC = () => {
             />
           )}
         />
-        <Route path="/feedback" element={<FeedbackWorkspacePage onSelectTicket={(id) => setSelectedTicketId(id)} />} />
+        <Route path="/feedback" element={
+            <Suspense fallback={<p role="status">Loading tickets...</p>}>
+              <FeedbackWorkspacePage onSelectTicket={(id) => setSelectedTicketId(id)} />
+            </Suspense>
+          } />
         <Route
           path="/tickets/:ticketNumber"
           element={<TicketLink onOpen={setSelectedTicketId} onMissing={() => showToast('Ticket not found or not accessible', true)} />}
@@ -186,7 +194,7 @@ const AuthenticatedApp: React.FC = () => {
             right: '24px',
             zIndex: 9999,
             padding: '10px 16px',
-            borderColor: toastIsError ? 'var(--urgent-dot)' : '#22c55e',
+            borderColor: toastIsError ? 'var(--urgent-dot)' : 'var(--resolved-dot)',
             fontWeight: 600,
             fontSize: '13px',
           }}

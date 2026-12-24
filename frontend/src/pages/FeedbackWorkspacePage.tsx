@@ -6,7 +6,6 @@ import {
   Search,
   Columns3,
   Calendar,
-  X,
   CheckSquare,
   ArrowUp,
   ArrowDown,
@@ -16,7 +15,7 @@ import { Bar, BarChart, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis
 import { apiFetch, ProjectItem, TicketRow, WorkflowStatusItem } from '../lib/api';
 import { useSearchParams } from 'react-router-dom';
 import { DownloadButton, FormError, QueryCard, TableNote } from '../components/Feedback';
-import { Field } from '../components/Modal';
+import { Field, Modal } from '../components/Modal';
 import { Pager } from '../components/ListControls';
 import { useOptions } from '../lib/options';
 import { personLabel, UserRow } from '../lib/people';
@@ -45,7 +44,7 @@ const ALL_COLUMNS = [
 ];
 const STAFF_COLUMNS = ['owner', 'raised_by'];
 
-const CHART_COLORS = ['#8B5A2B', '#B88655', '#587D44', '#C04A2F', '#A37B56', '#6E451F'];
+const CHART_COLORS = ['primary', 'high-dot', 'resolved-dot', 'urgent-dot', 'low-dot', 'text-subtle'].map((name) => `var(--${name})`);
 
 const NO_FILTERS = {
   project_id: '',
@@ -368,10 +367,10 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
             <div style={{ width: '100%', height: '200px' }}>
               <ResponsiveContainer>
                 <BarChart data={chartsRes.by_module}>
-                  <XAxis dataKey="name" tick={{ fontSize: 10, fill: '#94a3b8' }} />
-                  <YAxis tick={{ fontSize: 11, fill: '#94a3b8' }} />
+                  <XAxis dataKey="name" tick={{ fontSize: 10, fill: 'var(--text-subtle)' }} />
+                  <YAxis tick={{ fontSize: 11, fill: 'var(--text-subtle)' }} />
                   <Tooltip />
-                  <Bar dataKey="count" fill="#8B5A2B" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="count" fill="var(--primary)" radius={[4, 4, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
@@ -398,10 +397,10 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
             <div style={{ width: '100%', height: '200px' }}>
               <ResponsiveContainer>
                 <BarChart data={chartsRes.by_status} layout="vertical">
-                  <XAxis type="number" tick={{ fontSize: 11, fill: '#94a3b8' }} />
-                  <YAxis dataKey="name" type="category" width={110} tick={{ fontSize: 10, fill: '#94a3b8' }} />
+                  <XAxis type="number" tick={{ fontSize: 11, fill: 'var(--text-subtle)' }} />
+                  <YAxis dataKey="name" type="category" width={110} tick={{ fontSize: 10, fill: 'var(--text-subtle)' }} />
                   <Tooltip />
-                  <Bar dataKey="count" fill="#587D44" radius={[0, 4, 4, 0]} />
+                  <Bar dataKey="count" fill="var(--resolved-dot)" radius={[0, 4, 4, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
@@ -413,7 +412,7 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
       <div className="ops-card fb-anim" style={{ marginBottom: '16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
         <div style={{ display: 'grid', gridTemplateColumns: '1.6fr 1fr 1fr 1fr 1fr', gap: '10px' }}>
           <div style={{ position: 'relative' }}>
-            <Search size={14} color="#94a3b8" style={{ position: 'absolute', left: '10px', top: '10px' }} />
+            <Search size={14} color="var(--text-subtle)" style={{ position: 'absolute', left: '10px', top: '10px' }} />
             <input
               type="search"
               aria-label="Search tickets"
@@ -588,7 +587,7 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
                       <span className={`badge ${t.status.is_closed ? 'badge-resolved' : 'badge-progress'}`}>
                         {t.status.name}
                       </span>
-                      {t.is_blocked && !isClient && <div style={{ fontSize: '10.5px', color: '#ef4444', marginTop: '3px', fontWeight: 600 }}>BLOCKED</div>}
+                      {t.is_blocked && !isClient && <div style={{ fontSize: '10.5px', color: 'var(--urgent-text)', marginTop: '3px', fontWeight: 600 }}>BLOCKED</div>}
                     </td>
                   )}
                   {visibleCols.includes('deadline') && (
@@ -640,11 +639,11 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
           <FormError message={bulk.error} />
           {canBulkEdit && (
             <>
-          <select aria-label="Assign owner" value={bulkOwnerId} onChange={(e) => setBulkOwnerId(e.target.value)} style={{ height: '32px', padding: '0 8px', fontSize: '12px' }}>
+          <select aria-label="Assign owner" value={bulkOwnerId} onChange={(e) => setBulkOwnerId(e.target.value)} style={{ width: '210px', height: '32px', padding: '0 8px', fontSize: '12px' }}>
             <option value="">Assign owner...</option>
             {staffUsers.map((u) => <option key={u.id} value={u.id}>{personLabel(u, u.role.name)}</option>)}
           </select>
-          <select aria-label="Set status" value={bulkStatusId} onChange={(e) => setBulkStatusId(e.target.value)} style={{ height: '32px', padding: '0 8px', fontSize: '12px' }}>
+          <select aria-label="Set status" value={bulkStatusId} onChange={(e) => setBulkStatusId(e.target.value)} style={{ width: '180px', height: '32px', padding: '0 8px', fontSize: '12px' }}>
             <option value="">Set status...</option>
             {statuses.map((s) => <option key={s.id} value={s.id}>{s.name}{s.requires_deadline ? ' (Deadline req)' : ''}{s.requires_remarks ? ' (Remarks req)' : ''}</option>)}
           </select>
@@ -658,50 +657,43 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
 
       {/* Meeting Notes Modal */}
       {showMeetingModal && (
-        <div className="modal-overlay" onClick={() => setShowMeetingModal(false)}>
-          <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '640px', padding: '22px', overflowY: 'auto' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
-              <h2 style={{ fontSize: '17px', fontWeight: 700 }}>Meeting Notes</h2>
-              <button aria-label="Close" type="button" onClick={() => setShowMeetingModal(false)} style={{ background: 'none', border: 'none', cursor: 'pointer' }}><X size={18} /></button>
-            </div>
-
-            <div style={{ marginBottom: '12px' }}>
-              <Field label="Project *">
-                <select required value={mnProjectId} onChange={(e) => setMnProjectId(e.target.value)}>
-                  <option value="" disabled>Select project...</option>
-                  {projects.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.code})</option>)}
-                </select>
-              </Field>
-            </div>
-
-            {canWriteNotes && mnProjectId && (
-              <form onSubmit={handleSaveMeetingNote} style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginBottom: '18px' }}>
-                <Field label="Title *"><input required minLength={3} maxLength={200} value={mnTitle} onChange={(e) => setMnTitle(e.target.value)} /></Field>
-                <Field label="Attendees" hint="Separate with commas"><input value={mnAttendees} onChange={(e) => setMnAttendees(e.target.value)} /></Field>
-                <Field label="Summary and decisions *"><textarea rows={3} required value={mnSummary} onChange={(e) => setMnSummary(e.target.value)} /></Field>
-                <p style={{ fontSize: '12px', color: 'var(--text-subtle)' }}>
-                  {selectedIds.length > 0 ? `Will be linked to the ${selectedIds.length} selected ticket(s).` : 'Select tickets in the list first to link them.'}
-                </p>
-                <FormError message={meeting.error} />
-                <button type="submit" disabled={meeting.submitting} className="btn-primary" style={{ alignSelf: 'flex-end' }}>{meeting.submitting ? 'Saving...' : 'Save Meeting Note'}</button>
-              </form>
-            )}
-
-            {mnProjectId && !meetingsQuery.data && <QueryCard query={meetingsQuery} />}
-            {meetingsQuery.data?.data.length === 0 && <p style={{ fontSize: '12.5px', color: 'var(--text-subtle)' }}>No meeting notes for this project yet.</p>}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-              {(meetingsQuery.data?.data || []).map((m) => (
-                <div key={m.id} className="ops-card" style={{ padding: '12px', backgroundColor: 'var(--bg-card-subtle)' }}>
-                  <div style={{ fontWeight: 600, fontSize: '13.5px' }}>{m.title}</div>
-                  <div style={{ fontSize: '11.5px', color: 'var(--text-subtle)', marginBottom: '4px' }}>
-                    {new Date(m.meeting_date).toLocaleString()} · {m.attendees.join(', ')}
-                  </div>
-                  <div style={{ fontSize: '12.5px' }}>{m.summary}</div>
-                </div>
-              ))}
-            </div>
+        <Modal title="Meeting Notes" onClose={() => setShowMeetingModal(false)} maxWidth="640px">
+          <div style={{ marginBottom: '12px' }}>
+            <Field label="Project *">
+              <select required value={mnProjectId} onChange={(e) => setMnProjectId(e.target.value)}>
+                <option value="" disabled>Select project...</option>
+                {projects.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.code})</option>)}
+              </select>
+            </Field>
           </div>
-        </div>
+
+          {canWriteNotes && mnProjectId && (
+            <form onSubmit={handleSaveMeetingNote} style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginBottom: '18px' }}>
+              <Field label="Title *"><input required minLength={3} maxLength={200} value={mnTitle} onChange={(e) => setMnTitle(e.target.value)} /></Field>
+              <Field label="Attendees" hint="Separate with commas"><input value={mnAttendees} onChange={(e) => setMnAttendees(e.target.value)} /></Field>
+              <Field label="Summary and decisions *"><textarea rows={3} required value={mnSummary} onChange={(e) => setMnSummary(e.target.value)} /></Field>
+              <p style={{ fontSize: '12px', color: 'var(--text-subtle)' }}>
+                {selectedIds.length > 0 ? `Will be linked to the ${selectedIds.length} selected ticket(s).` : 'Select tickets in the list first to link them.'}
+              </p>
+              <FormError message={meeting.error} />
+              <button type="submit" disabled={meeting.submitting} className="btn-primary" style={{ alignSelf: 'flex-end' }}>{meeting.submitting ? 'Saving...' : 'Save Meeting Note'}</button>
+            </form>
+          )}
+
+          {mnProjectId && !meetingsQuery.data && <QueryCard query={meetingsQuery} />}
+          {meetingsQuery.data?.data.length === 0 && <p style={{ fontSize: '12.5px', color: 'var(--text-subtle)' }}>No meeting notes for this project yet.</p>}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            {(meetingsQuery.data?.data || []).map((m) => (
+              <div key={m.id} className="ops-card" style={{ padding: '12px', backgroundColor: 'var(--bg-card-subtle)' }}>
+                <div style={{ fontWeight: 600, fontSize: '13.5px' }}>{m.title}</div>
+                <div style={{ fontSize: '11.5px', color: 'var(--text-subtle)', marginBottom: '4px' }}>
+                  {[new Date(m.meeting_date).toLocaleString(), ...m.attendees].join(' · ')}
+                </div>
+                <div style={{ fontSize: '12.5px' }}>{m.summary}</div>
+              </div>
+            ))}
+          </div>
+        </Modal>
       )}
     </div>
   );

@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { X, Layers, Tag, Users, Mail, Plus, Trash2, Save } from 'lucide-react';
 import { apiFetch, ProjectCategoryItem, ProjectItem, ProjectModuleItem } from '../lib/api';
-import { useModalEntrance } from '../lib/motion';
+import { useDialog } from '../lib/useDialog';
 import { useOptions } from '../lib/options';
 import { personLabel, RoleRow, TeamRow, UserRow } from '../lib/people';
 import { usePagedList } from '../lib/usePagedList';
@@ -45,7 +45,7 @@ const splitEmails = (value: string) => value.split(',').map((s) => s.trim()).fil
 const EMPTY_ROUTE = { module_id: '', leader_name: '', to: '', cc: '', notify_on_new_feedback: true, notify_on_status_change: true, notify_on_assignment: true };
 
 export const ProjectManageModal: React.FC<ProjectManageModalProps> = ({ project, onClose }) => {
-  const modalRef = useModalEntrance();
+  const modalRef = useDialog(onClose);
   const queryClient = useQueryClient();
   const { labelOf } = useOptions();
   const [tab, setTab] = useState<'taxonomies' | 'people' | 'email'>('taxonomies');
@@ -202,7 +202,7 @@ export const ProjectManageModal: React.FC<ProjectManageModalProps> = ({ project,
   return (
     <>
       <div className="modal-overlay" onClick={onClose}>
-        <div ref={modalRef} role="dialog" aria-modal="true" aria-label={`${project.name} setup`} className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '920px', maxHeight: '90vh' }}>
+        <div ref={modalRef} role="dialog" tabIndex={-1} aria-modal="true" aria-label={`${project.name} setup`} className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '920px', maxHeight: '90vh' }}>
           {/* Header */}
           <div style={{ padding: '18px 24px', borderBottom: '1px solid var(--border-subtle)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <div>

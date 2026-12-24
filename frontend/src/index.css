@@ -17,6 +17,7 @@
   --text-on-dark: #F7EFE4;     /* Warm Cream Text */
   --text-on-dark-muted: #CBB9A4;
 
+  --on-primary: #FCF9F4;       /* Text on primary buttons */
   --primary: #8B5A2B;          /* Saddle / Chestnut Brown */
   --primary-hover: #6E451F;    /* Deep Mahogany */
   --primary-subtle: #EFE3D2;   /* Soft Tan Tint */
@@ -57,6 +58,7 @@
 }
 
 [data-theme="dark"] {
+  color-scheme: dark;          /* Date pickers, scrollbars and checkboxes */
   /* Dark Espresso & Warm Tan Theme */
   --bg-canvas: #19110C;
   --bg-card: #231912;
@@ -132,6 +134,9 @@ input, textarea, select {
   border-radius: var(--radius-md);
   color: var(--text-main);
 }
+
+/* Focused by script when it opens, so keyboard users start inside it */
+[role='dialog']:focus { outline: none; }
 
 input:focus, textarea:focus, select:focus {
   outline: none;
@@ -296,7 +301,7 @@ code, .font-mono {
 
 .btn-primary {
   background-color: var(--primary);
-  color: #FCF9F4;
+  color: var(--on-primary);
   border: 1px solid transparent;
   padding: 7px 14px;
   border-radius: var(--radius-md);

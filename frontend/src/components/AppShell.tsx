@@ -126,7 +126,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onRaiseTicket }) =
                 justifyContent: 'center',
               }}
             >
-              <Layers size={15} color="#fff" />
+              <Layers size={15} color="var(--on-primary)" />
             </div>
             <span style={{ fontSize: '16px', fontWeight: 700, letterSpacing: '-0.02em', color: 'var(--text-on-dark)' }}>Opsdesk</span>
           </div>
@@ -136,7 +136,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onRaiseTicket }) =
               fontSize: '10.5px',
               fontFamily: 'JetBrains Mono, monospace',
               backgroundColor: 'rgba(255,255,255,0.08)',
-              color: '#94a3b8',
+              color: 'var(--text-on-dark-muted)',
               padding: '2px 6px',
               borderRadius: '4px',
             }}
@@ -243,7 +243,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onRaiseTicket }) =
                     width: '9px',
                     height: '9px',
                     borderRadius: '50%',
-                    border: '2px solid #050b1a',
+                    border: '2px solid var(--bg-sidebar)',
                     backgroundColor: AVAILABILITY_COLORS[user.availability],
                   }}
                 />

@@ -133,17 +133,17 @@ export const BusinessSupportHubPage: React.FC = () => {
                 <div style={{ fontSize: '10.5px', color: 'var(--text-subtle)' }}>Open</div>
               </div>
               <div style={{ padding: '8px', borderRadius: '6px', backgroundColor: 'var(--bg-card-subtle)', textAlign: 'center' }}>
-                <div style={{ fontSize: '18px', fontWeight: 700, color: p.metrics.blocked > 0 ? '#ef4444' : 'inherit' }}>{p.metrics.blocked}</div>
+                <div style={{ fontSize: '18px', fontWeight: 700, color: p.metrics.blocked > 0 ? 'var(--urgent-text)' : 'inherit' }}>{p.metrics.blocked}</div>
                 <div style={{ fontSize: '10.5px', color: 'var(--text-subtle)' }}>Blocked</div>
               </div>
               <div style={{ padding: '8px', borderRadius: '6px', backgroundColor: 'var(--bg-card-subtle)', textAlign: 'center' }}>
-                <div style={{ fontSize: '18px', fontWeight: 700, color: p.metrics.needs_translation > 0 ? '#f59e0b' : 'inherit' }}>
+                <div style={{ fontSize: '18px', fontWeight: 700, color: p.metrics.needs_translation > 0 ? 'var(--high-text)' : 'inherit' }}>
                   {p.metrics.needs_translation}
                 </div>
                 <div style={{ fontSize: '10.5px', color: 'var(--text-subtle)' }}>Needs Brief</div>
               </div>
               <div style={{ padding: '8px', borderRadius: '6px', backgroundColor: 'var(--bg-card-subtle)', textAlign: 'center' }}>
-                <div style={{ fontSize: '18px', fontWeight: 700, color: '#22c55e' }}>{p.metrics.closed}</div>
+                <div style={{ fontSize: '18px', fontWeight: 700, color: 'var(--resolved-text)' }}>{p.metrics.closed}</div>
                 <div style={{ fontSize: '10.5px', color: 'var(--text-subtle)' }}>Closed</div>
               </div>
             </div>
@@ -187,19 +187,19 @@ export const BusinessSupportHubPage: React.FC = () => {
             )}
 
             {p.metrics.blocked > 0 && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11.5px', color: '#ef4444' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11.5px', color: 'var(--urgent-text)' }}>
                 <AlertTriangle size={13} />
                 <span>{p.metrics.blocked} blocked ticket(s) need Business Support / Lead attention</span>
               </div>
             )}
             {p.metrics.needs_translation > 0 && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11.5px', color: '#f59e0b' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11.5px', color: 'var(--high-text)' }}>
                 <MessageSquareWarning size={13} />
                 <span>{p.metrics.needs_translation} client ticket(s) awaiting BS translation brief</span>
               </div>
             )}
             {p.metrics.blocked === 0 && p.metrics.needs_translation === 0 && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11.5px', color: '#22c55e' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11.5px', color: 'var(--resolved-text)' }}>
                 <CheckCircle2 size={13} />
                 <span>All client requests translated and unblocked</span>
               </div>

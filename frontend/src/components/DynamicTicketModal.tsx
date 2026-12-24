@@ -7,7 +7,8 @@ import { useOptions } from '../lib/options';
 import { personLabel } from '../lib/people';
 import { refreshTicketData } from '../lib/refresh';
 import { FormError } from './Feedback';
-import { useModalEntrance, useSlideReveal } from '../lib/motion';
+import { useSlideReveal } from '../lib/motion';
+import { useDialog } from '../lib/useDialog';
 
 interface TicketSchemaResponse {
   project: { id: string; code: string; name: string; space_type: string };
@@ -38,7 +39,7 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
   onClose,
   onCreated,
 }) => {
-  const modalRef = useModalEntrance();
+  const modalRef = useDialog(onClose);
   const queryClient = useQueryClient();
 
   const { user } = useAuth();
@@ -224,6 +225,10 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
     <div className="modal-overlay" onClick={onClose}>
       <div
         ref={modalRef}
+        role="dialog"
+        tabIndex={-1}
+        aria-modal="true"
+        aria-label={isClient ? 'Submit Feedback' : 'Raise Ticket'}
         className="modal-content"
         onClick={(e) => e.stopPropagation()}
         style={{ maxWidth: '680px', padding: '24px', overflowY: 'auto' }}
@@ -247,10 +252,8 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '14px', fontSize: '13px' }}>
-          <div>
-            <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>
-              Project *
-            </label>
+          <label style={{ display: 'block' }}>
+            <span style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>Project *</span>
             <select
               value={projectId}
               onChange={(e) => setProjectId(e.target.value)}
@@ -262,15 +265,13 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
                 </option>
               ))}
             </select>
-          </div>
+          </label>
 
           {schema && (
             <div ref={schemaSectionRef} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
-                <div>
-                  <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>
-                    Module
-                  </label>
+                <label style={{ display: 'block' }}>
+                  <span style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>Module</span>
                   <select
                     value={moduleId}
                     onChange={(e) => handleModuleChange(e.target.value)}
@@ -283,12 +284,10 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
                       </option>
                     ))}
                   </select>
-                </div>
+                </label>
 
-                <div>
-                  <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>
-                    Category
-                  </label>
+                <label style={{ display: 'block' }}>
+                  <span style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>Category</span>
                   <select
                     value={categoryId}
                     onChange={(e) => handleCategoryChange(e.target.value)}
@@ -301,12 +300,10 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
                       </option>
                     ))}
                   </select>
-                </div>
+                </label>
 
-                <div>
-                  <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>
-                    Severity *
-                  </label>
+                <label style={{ display: 'block' }}>
+                  <span style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>Severity *</span>
                   <select
                     required
                     value={severity}
@@ -318,14 +315,12 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
                       <option key={sev} value={sev}>{labelOf('severities', sev)}</option>
                     ))}
                   </select>
-                </div>
+                </label>
               </div>
 
               {detailLabel && (
-                <div>
-                  <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--primary)', display: 'block', marginBottom: '4px' }}>
-                    {detailLabel} *
-                  </label>
+                <label style={{ display: 'block' }}>
+                  <span style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--primary)', display: 'block', marginBottom: '4px' }}>{detailLabel} *</span>
                   <input
                     type="text"
                     required
@@ -334,13 +329,11 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
                     onChange={(e) => setModuleDetail(e.target.value)}
                     style={{ width: '100%', height: '36px', padding: '0 10px' }}
                   />
-                </div>
+                </label>
               )}
 
-              <div>
-                <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>
-                  Subject * (at least 3 characters)
-                </label>
+              <label style={{ display: 'block' }}>
+                <span style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>Subject * (at least 3 characters)</span>
                 <input
                   type="text"
                   required
@@ -351,12 +344,10 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
                   placeholder="Short, clear title"
                   style={{ width: '100%', height: '36px', padding: '0 10px' }}
                 />
-              </div>
+              </label>
 
-              <div>
-                <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>
-                  Description *
-                </label>
+              <label style={{ display: 'block' }}>
+                <span style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>Description *</span>
                 <textarea
                   required
                   rows={3}
@@ -365,13 +356,11 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
                   placeholder="Describe steps, observed behavior, and business impact..."
                   style={{ width: '100%', padding: '8px 10px', resize: 'vertical' }}
                 />
-              </div>
+              </label>
 
               {schema.capabilities.can_set_bs_brief && (
-                <div>
-                  <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--primary)', display: 'block', marginBottom: '4px' }}>
-                    Brief for the developers (optional)
-                  </label>
+                <label style={{ display: 'block' }}>
+                  <span style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--primary)', display: 'block', marginBottom: '4px' }}>Brief for the developers (optional)</span>
                   <textarea
                     rows={2}
                     value={bsBrief}
@@ -379,17 +368,15 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
                     placeholder="What needs to be built or fixed, in technical terms"
                     style={{ width: '100%', padding: '8px 10px', resize: 'vertical' }}
                   />
-                </div>
+                </label>
               )}
 
               {(schema.capabilities.can_assign_owner || schema.capabilities.can_set_deadline) && (
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
                   {schema.capabilities.can_assign_owner && (
                     <>
-                      <div>
-                        <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>
-                          Assign Team
-                        </label>
+                      <label style={{ display: 'block' }}>
+                        <span style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>Assign Team</span>
                         <select
                           value={assignedTeamId}
                           onChange={(e) => setAssignedTeamId(e.target.value)}
@@ -402,11 +389,9 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
                             </option>
                           ))}
                         </select>
-                      </div>
-                      <div>
-                        <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>
-                          Action Owner
-                        </label>
+                      </label>
+                      <label style={{ display: 'block' }}>
+                        <span style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>Action Owner</span>
                         <select
                           value={actionOwnerId}
                           onChange={(e) => setActionOwnerId(e.target.value)}
@@ -419,22 +404,20 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
                             </option>
                           ))}
                         </select>
-                      </div>
+                      </label>
                     </>
                   )}
 
                   {schema.capabilities.can_set_deadline && (
-                    <div>
-                      <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>
-                        Deadline Date
-                      </label>
+                    <label style={{ display: 'block' }}>
+                      <span style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>Deadline Date</span>
                       <input
                         type="date"
                         value={deadlineDate}
                         onChange={(e) => setDeadlineDate(e.target.value)}
                         style={{ width: '100%', height: '34px', padding: '0 8px' }}
                       />
-                    </div>
+                    </label>
                   )}
                 </div>
               )}
@@ -474,7 +457,7 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
                   />
                 </label>
                 <button type="button" onClick={toggleVoiceNote} className="btn-secondary">
-                  {recording ? <Square size={14} color="#ef4444" /> : <Mic size={14} />}
+                  {recording ? <Square size={14} color="var(--urgent-dot)" /> : <Mic size={14} />}
                   <span>{recording ? 'Stop Voice Note' : 'Record Voice Note'}</span>
                 </button>
                 {files.length > 0 && (

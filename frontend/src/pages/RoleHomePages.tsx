@@ -60,7 +60,7 @@ export const DeveloperWorkspacePage: React.FC<{ onSelectTicket: (id: string) => 
               <div style={{ fontSize: '16px', fontWeight: 700 }}>{p.name}</div>
               <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{p.description || 'Active project workspace'}</div>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', paddingTop: '8px', borderTop: '1px solid var(--border-subtle)' }}>
-                <span>Open: <strong>{p.stats.open}</strong> · Blocked: <strong style={{ color: p.stats.blocked > 0 ? '#ef4444' : 'inherit' }}>{p.stats.blocked}</strong></span>
+                <span>Open: <strong>{p.stats.open}</strong> · Blocked: <strong style={{ color: p.stats.blocked > 0 ? 'var(--urgent-text)' : 'inherit' }}>{p.stats.blocked}</strong></span>
                 <button type="button" className="btn-secondary" style={{ padding: '3px 9px', fontSize: '11.5px' }} onClick={() => navigate(`/feedback?project_id=${p.id}`)}>
                   Queue →
                 </button>
@@ -214,7 +214,7 @@ export const ClientPortalPage: React.FC<{
                 <td>
                   <div style={{ fontWeight: 600 }}>{t.subject}</div>
                   {t.client_status_note && (
-                    <div style={{ fontSize: '11.5px', color: '#22c55e', marginTop: '2px' }}>Update: {t.client_status_note}</div>
+                    <div style={{ fontSize: '11.5px', color: 'var(--resolved-text)', marginTop: '2px' }}>Update: {t.client_status_note}</div>
                   )}
                 </td>
                 <td><span className={`badge ${t.status.is_closed ? 'badge-resolved' : 'badge-progress'}`}>{t.status.name}</span></td>

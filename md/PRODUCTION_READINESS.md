@@ -35,6 +35,6 @@ Setup steps are in the [README](../README.md#production-deployment).
 ## Known limits
 
 - Mailbox polling was tested against an IMAP server over TLS. Google and Microsoft sign-in need your own accounts and were tested only against simulated token servers.
-- The interface ships as one 1 MB script (290 kB compressed).
+- The interface loads 560 kB of script (166 kB compressed), and another 450 kB (126 kB compressed) for the ticket list with its charts.
 - One server only: evidence files live on a local volume.
 - Security limits are listed in [SECURITY.md](../SECURITY.md#known-limits).

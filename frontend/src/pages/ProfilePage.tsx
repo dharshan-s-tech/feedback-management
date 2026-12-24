@@ -543,8 +543,8 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
               )}
 
               <div style={{ gridColumn: '1 / -1' }}>
-                <label className="ops-label">Status Note</label>
-                <input
+                <label className="ops-label" htmlFor="status-note">Status Note</label>
+                <input id="status-note"
                   className="ops-input"
                   value={statusNote}
                   onChange={(e) => setStatusNote(e.target.value)}

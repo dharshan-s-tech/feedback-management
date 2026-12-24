@@ -177,7 +177,7 @@ export const LoginPage: React.FC = () => {
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                color: '#FCF9F4',
+                color: 'var(--on-primary)',
               }}
             >
               <Layers size={19} />
