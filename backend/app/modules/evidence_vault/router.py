@@ -12,8 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.deps import assert_any_permission, get_current_user, load_ticket_for_user
-from app.core.rate_limit import rate_limit
+from app.core.deps import assert_any_permission, get_current_user, load_ticket_for_user, user_rate_limit
 from app.core.sanitizer import single_line
 from app.db.session import get_db
 from app.models import Attachment, Ticket, User
@@ -46,7 +45,7 @@ def _sign_download(attachment_id: str, expires_at: int) -> str:
 
 @router.post(
     "/upload",
-    dependencies=[Depends(rate_limit("evidence_upload", lambda: settings.RATE_LIMIT_UPLOAD_PER_MINUTE))],
+    dependencies=[Depends(user_rate_limit("evidence_upload", lambda: settings.RATE_LIMIT_UPLOAD_PER_MINUTE))],
 )
 async def upload_ticket_evidence(
     ticket_id: uuid.UUID = Form(...),

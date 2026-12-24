@@ -8,10 +8,9 @@ from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import String, cast, delete, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import check_project_permission, get_current_user, require_permission, require_staff, scope_to_projects
+from app.core.deps import check_project_permission, get_current_user, require_permission, require_staff, scope_to_projects, user_rate_limit
 from app.core.config import settings
 from app.core.options import MAILBOX_SYNC_STATUSES
-from app.core.rate_limit import rate_limit
 from app.db.session import get_db
 from app.models import EmailDeliveryLog, EmailRoutingRule, Project, ProjectModule, SourceMailbox, User
 from app.services.audit_service import record_audit
@@ -340,7 +339,7 @@ async def delete_source_mailbox(
 @router.post(
     "/notifications/mailboxes/{mailbox_id}/sync",
     status_code=202,
-    dependencies=[Depends(rate_limit("mailbox_sync", lambda: settings.RATE_LIMIT_AUTH_PER_MINUTE))],
+    dependencies=[Depends(user_rate_limit("mailbox_sync", lambda: settings.RATE_LIMIT_AUTH_PER_MINUTE))],
 )
 async def sync_mailbox_now(
     mailbox_id: uuid.UUID,
@@ -362,7 +361,7 @@ async def sync_mailbox_now(
 
 @router.post(
     "/notifications/test-email",
-    dependencies=[Depends(rate_limit("test_email", lambda: settings.RATE_LIMIT_AUTH_PER_MINUTE))],
+    dependencies=[Depends(user_rate_limit("test_email", lambda: settings.RATE_LIMIT_AUTH_PER_MINUTE))],
 )
 async def send_test_email(
     payload: TestEmailPayload,

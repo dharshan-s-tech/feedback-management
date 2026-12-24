@@ -23,9 +23,9 @@ from app.core.deps import (
     load_ticket_for_user,
     validate_assignee,
     validate_team,
+    user_rate_limit,
 )
 from app.core.options import COMMENT_VISIBILITIES, SEVERITIES, TICKET_SOURCES, one_of
-from app.core.rate_limit import rate_limit
 from app.core.sanitizer import spreadsheet_safe
 from app.db.session import get_db
 from app.models import (
@@ -433,7 +433,7 @@ async def get_survey_charts(
 
 @router.get(
     "/tickets/export.xlsx",
-    dependencies=[Depends(rate_limit("export", lambda: settings.RATE_LIMIT_EXPORT_PER_MINUTE))],
+    dependencies=[Depends(user_rate_limit("export", lambda: settings.RATE_LIMIT_EXPORT_PER_MINUTE))],
 )
 async def export_tickets_excel(
     filters: TicketFilters = Depends(),

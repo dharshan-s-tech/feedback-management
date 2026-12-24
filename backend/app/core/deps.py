@@ -8,6 +8,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.options import SPACE_TYPES
+from app.core.rate_limit import Limit, enforce_limit
 from app.core.security import decode_token, is_token_revoked
 from app.db.session import get_db
 from app.models import (
@@ -87,6 +88,15 @@ async def get_current_user(user: User = Depends(get_session_user)) -> User:
             status_code=status.HTTP_403_FORBIDDEN, detail="Set up two-factor sign-in on your account to continue"
         )
     return user
+
+
+def user_rate_limit(scope: str, max_requests: Limit):
+    """Limit per account, so that people who share an internet address do not block each other."""
+
+    async def _limiter(user: User = Depends(get_current_user)) -> None:
+        await enforce_limit(scope, str(user.id), max_requests() if callable(max_requests) else max_requests)
+
+    return _limiter
 
 
 async def require_staff(user: User = Depends(get_current_user)) -> User:

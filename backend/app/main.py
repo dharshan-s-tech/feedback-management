@@ -6,10 +6,11 @@ import uuid
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DataError, IntegrityError
 
 from app.core.body_limit import BodySizeLimitMiddleware
 from app.core.config import settings
@@ -84,6 +85,20 @@ async def handle_integrity_error(request: Request, exc: IntegrityError):
     return JSONResponse(
         status_code=409, content={"detail": "The request conflicts with existing data or references a missing record"}
     )
+
+
+@app.exception_handler(DataError)
+async def handle_data_error(request: Request, exc: DataError):
+    """PostgreSQL cannot store the value, for example text with a null character."""
+    logger.warning("Data error on %s %s: %s", request.method, request.url.path, type(exc.orig).__name__)
+    return JSONResponse(status_code=400, content={"detail": "The request contains characters or values that cannot be stored"})
+
+
+@app.exception_handler(RequestValidationError)
+async def handle_validation_error(_: Request, exc: RequestValidationError):
+    """Never sends the rejected input back: it may be a password, or bytes that are not valid text."""
+    problems = [{"type": e["type"], "loc": e["loc"], "msg": e["msg"]} for e in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": problems})
 
 
 @app.middleware("http")

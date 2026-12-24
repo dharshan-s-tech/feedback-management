@@ -10,8 +10,7 @@ from sqlalchemy import desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.deps import check_project_permission, require_permission, scope_to_projects
-from app.core.rate_limit import rate_limit
+from app.core.deps import check_project_permission, require_permission, scope_to_projects, user_rate_limit
 from app.core.sanitizer import spreadsheet_safe
 from app.db.session import get_db
 from app.models import AuditLog, Project, Ticket, User
@@ -185,7 +184,7 @@ async def verify_audit_chain(
 
 @router.get(
     "/export.csv",
-    dependencies=[Depends(rate_limit("export", lambda: settings.RATE_LIMIT_EXPORT_PER_MINUTE))],
+    dependencies=[Depends(user_rate_limit("export", lambda: settings.RATE_LIMIT_EXPORT_PER_MINUTE))],
 )
 async def export_audit_csv(
     user: User = Depends(require_permission("audit:view")),
