@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, CheckCircle2, MessageSquareWarning, Save } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Clock, MessageSquareWarning, Save } from 'lucide-react';
 import { apiFetch, ProjectStats } from '../lib/api';
 import { useOptions } from '../lib/options';
 import { refreshTicketData } from '../lib/refresh';
@@ -58,7 +58,13 @@ export const ProjectHealth: React.FC<Props> = ({ project, stats, editing, onDone
           <span>{stats.needs_translation} client ticket(s) awaiting BS translation brief</span>
         </div>
       )}
-      {stats.blocked === 0 && stats.needs_translation === 0 && (
+      {stats.sla_breached > 0 && (
+        <div style={{ ...signal, color: 'var(--urgent-text)' }}>
+          <Clock size={13} />
+          <span>{stats.sla_breached} open ticket(s) past the SLA time</span>
+        </div>
+      )}
+      {stats.blocked === 0 && stats.needs_translation === 0 && stats.sla_breached === 0 && (
         <div style={{ ...signal, color: 'var(--resolved-text)' }}>
           <CheckCircle2 size={13} />
           <span>All client requests translated and unblocked</span>

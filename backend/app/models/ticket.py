@@ -64,6 +64,9 @@ class Ticket(Base):
     is_blocked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     blocker_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     deadline_date: Mapped[Optional[datetime.date]] = mapped_column(Date, nullable=True)
+    sla_minutes: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    sla_due_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    sla_breached_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     raised_by_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True

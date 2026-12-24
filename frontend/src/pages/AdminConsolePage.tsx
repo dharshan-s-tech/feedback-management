@@ -11,10 +11,11 @@ import { refreshTicketData } from '../lib/refresh';
 import { usePagedList } from '../lib/usePagedList';
 import { ListControls } from '../components/ListControls';
 import { ProjectFormModal } from '../components/ProjectFormModal';
+import { BreachedCount, SlaAlerts } from '../components/SlaControls';
 import { Tabs } from '../components/Tabs';
 import { useSubmit } from '../lib/useSubmit';
 
-export const AdminConsolePage: React.FC = () => {
+export const AdminConsolePage: React.FC<{ onSelectTicket: (id: string) => void }> = ({ onSelectTicket }) => {
   const queryClient = useQueryClient();
   const { hasPermission } = useAuth();
   const { choices, labelOf } = useOptions();
@@ -68,6 +69,7 @@ export const AdminConsolePage: React.FC = () => {
         </div>
       </div>
 
+      <SlaAlerts onSelectTicket={onSelectTicket} />
       <div style={{ marginBottom: error ? '14px' : 0 }}><FormError message={error} /></div>
 
       {!projectsRes ? (
@@ -124,7 +126,9 @@ export const AdminConsolePage: React.FC = () => {
 
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', paddingTop: '10px', borderTop: '1px solid var(--border-subtle)' }}>
                 <span>Open: <strong>{p.stats.open}</strong> · Blocked: <strong style={{ color: p.stats.blocked > 0 ? 'var(--urgent-dot)' : 'inherit' }}>{p.stats.blocked}</strong></span>
-                <span style={{ color: 'var(--text-subtle)' }}>{p.stats.closed} closed</span>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', color: 'var(--text-subtle)' }}>
+                  <BreachedCount count={p.stats.sla_breached} /> {p.stats.closed} closed
+                </span>
               </div>
             </div>
           ))}

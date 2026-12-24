@@ -18,6 +18,7 @@ Add a new entry at the top of [Changes](#changes) whenever the frontend changes.
 | `components/Tabs.tsx` | Tabs and filter buttons |
 | `components/PermissionPicker.tsx` | Choosing permissions, for a role or a person |
 | `components/ProjectHealth.tsx` | Ticket counts and client status of a project |
+| `components/SlaControls.tsx`, `lib/sla.ts` | SLA timer badge, alerts, duration input and settings |
 | `lib/useSubmit.ts` | Saving with a busy state and an error message |
 | `lib/useDialog.ts` | Keyboard behavior of a pop-up that does not use `Modal` |
 | `lib/options.ts`, `lib/authConfig.ts` | Choices and limits from the API |
@@ -31,7 +32,8 @@ Add a new entry at the top of [Changes](#changes) whenever the frontend changes.
 | 2. After the production hardening | `b289ef5` (`production-hardening`) | `frontend-2-hardening.zip` |
 | 3. With edit screens, two-factor sign-in and mailboxes | `75db89e` (`opsdesk-v3`) | `frontend-3-v3.zip` |
 | 4. With the fixes of 2026-12-24 below | `d4a6fe1` | `frontend-4-current.zip` |
-| 5. With the project page merged from the `Dev` branch | the merge commit of `origin/Dev` | `frontend-5-merged.zip` |
+| 5. With the project page merged from the `Dev` branch | `8b16960` | `frontend-5-merged.zip` |
+| 6. With the SLA timers merged from the `Dev` branch | the second merge commit of `origin/Dev` | `frontend-6-sla.zip` |
 
 `backups/` is ignored by Git, so the zip files exist only on this computer. The commits are the lasting copy.
 
@@ -48,6 +50,19 @@ git restore --source=b289ef5 -- frontend/src/pages/ProfilePage.tsx
 Going back to version 1 or 2 as a whole also removes the screens for features the backend still has, such as entering a two-factor code. People with two-factor sign-in could then no longer sign in.
 
 ## Changes
+
+### 2026-12-24: SLA timers, merged from the `Dev` branch (version 6)
+
+The feature and the look of its unit switch come from the other developer.
+
+| Screen | Change |
+| :--- | :--- |
+| Projects, Tickets, developer home | Alert with the overdue tickets; number of overdue tickets on project cards |
+| Tickets | Time left or overdue below the status, "SLA breached" filter, SLA Timers button |
+| Project Health | Timers per severity, with an edit form |
+| Raise Ticket, ticket details | Start, change or remove the timer |
+
+Differences from their version: the colors are the existing red and brown of the theme, switching between days, hours and minutes keeps the exact duration, and saving a ticket no longer restarts its timer.
 
 ### 2026-12-24: Project page and delete buttons, merged from the `Dev` branch (version 5)
 

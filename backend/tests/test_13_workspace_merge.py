@@ -92,10 +92,12 @@ async def test_statuses_in_use_cannot_be_deleted(client: AsyncClient):
     ticket = await _new_ticket(client, project["id"])
     status_id = (await client.get(f"/tickets/{ticket['id']}")).json()["ticket"]["status"]["id"]
     assert (await client.delete(f"/statuses/{status_id}")).status_code == 400
-    # "Released" moves tickets on to "Closed"
-    statuses = (await client.get("/statuses")).json()["data"]
-    target = next(s["auto_target_status_name"] for s in statuses if s["auto_target_status_name"])
-    closed = next(s for s in statuses if s["name"] == target)
+    # A status that another one moves its tickets to
+    name = f"Target {uuid.uuid4().hex[:6]}"
+    source = {"name": f"Source {name}", "client_label": "x", "auto_close_hours": 5, "auto_target_status_name": name}
+    for body in ({"name": name, "client_label": "x"}, source):
+        assert (await client.post("/statuses", json=body)).status_code == 201
+    closed = next(s for s in (await client.get("/statuses")).json()["data"] if s["name"] == name)
     refused = await client.delete(f"/statuses/{closed['id']}")
     assert refused.status_code == 400 and "automatically" in refused.json()["detail"]
     await login_as(client, JUNIOR)

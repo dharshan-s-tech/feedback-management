@@ -140,7 +140,7 @@ const AuthenticatedApp: React.FC = () => {
     <AppShell onRaiseTicket={() => setRaiseModalProjectId(null)}>
       <Routes>
         <Route path="/login" element={<Navigate to={landingRoute(archetype, location.state?.from)} replace />} />
-        <Route path="/admin" element={guard(['admin'], <AdminConsolePage />, PAGE_PERMISSIONS.admin)} />
+        <Route path="/admin" element={guard(['admin'], <AdminConsolePage onSelectTicket={setSelectedTicketId} />, PAGE_PERMISSIONS.admin)} />
         <Route path="/support" element={guard(['admin', 'business_support'], <BusinessSupportHubPage />)} />
         <Route path="/dev" element={guard(['developer'], <DeveloperWorkspacePage onSelectTicket={(id) => setSelectedTicketId(id)} />)} />
         <Route

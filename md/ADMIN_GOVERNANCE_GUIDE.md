@@ -18,6 +18,7 @@ Opsdesk enforces a strict boundary between two project spaces:
 2. Click **Open** on a project card to open its dedicated **Project Workspace (`/projects/:projectSlug`, e.g., `/projects/cag_v2`)**. It has up to 5 tabs, depending on your permissions. **Tickets** and **Project Pulse** in the menu still show all projects together:
    - **Tickets**: Project-exclusive ticket workspace (filtered strictly to this project, with module/severity/status filters, Survey Charts, Meeting Notes, Excel export, and bulk triage).
    - **Project Health**: Live Open, Blocked, Needs Brief, and Closed metrics, blocked/translation warnings, assigned teams, recent meetings, and editable `status` + Client-Facing Status Summary (`PATCH /projects/{id}`).
+   - **SLA Timers** (on the Project Health tab): how long a ticket may stay open, per severity. A timer runs only on tickets where someone starts it.
    - **Modules & Categories**: Add or delete project-exclusive modules and categories with custom `visibility` (`all` vs. `internal_only`), default team/assignee, and default severity (deleting a module/category keeps historical tickets intact by clearing only the reference).
    - **People & Teams**: Add or remove Dev/BS teams and individual users directly. Assign per-project role overrides (`project_role_id`) when someone acts as a Lead on one project and a contributor on another.
    - **Email Alerts (`email_routing_rules`)**: Add, update, or delete module-specific `Leader`, `To`, and `CC` email alert rules.

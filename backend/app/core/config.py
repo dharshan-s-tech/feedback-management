@@ -176,6 +176,9 @@ class Settings(BaseSettings):
     MICROSOFT_IMAP_HOST: str = "outlook.office365.com"
     MICROSOFT_OAUTH_TOKEN_URL: str = "https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"
 
+    # Longest SLA timer that can be set, in minutes (one year)
+    SLA_MAX_MINUTES: int = Field(525_600, ge=1, le=5_256_000)
+
     # Background automation
     AUTO_CLOSE_INTERVAL_MINUTES: int = Field(15, ge=1, le=60)
 

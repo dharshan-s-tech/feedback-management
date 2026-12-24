@@ -5,6 +5,7 @@ import { Layers, Plus } from 'lucide-react';
 import { apiFetch, ProjectItem, TicketRow } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { QueryCard, SpaceBadge, TableNote } from '../components/Feedback';
+import { BreachedCount, SlaAlerts, SlaBadge } from '../components/SlaControls';
 import { useStaggerEntrance } from '../lib/motion';
 import { useOptions } from '../lib/options';
 
@@ -38,6 +39,8 @@ export const DeveloperWorkspacePage: React.FC<{ onSelectTicket: (id: string) => 
         </p>
       </div>
 
+      <SlaAlerts onSelectTicket={onSelectTicket} />
+
       <h2 className="dev-anim" style={{ fontSize: '14px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-subtle)', marginBottom: '10px' }}>
         My Assigned Projects{projectsQuery.data && ` (${projects.length})`}
       </h2>
@@ -58,7 +61,7 @@ export const DeveloperWorkspacePage: React.FC<{ onSelectTicket: (id: string) => 
               <div style={{ fontSize: '16px', fontWeight: 700 }}>{p.name}</div>
               <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{p.description || 'Active project workspace'}</div>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', paddingTop: '8px', borderTop: '1px solid var(--border-subtle)' }}>
-                <span>Open: <strong>{p.stats.open}</strong> · Blocked: <strong style={{ color: p.stats.blocked > 0 ? 'var(--urgent-text)' : 'inherit' }}>{p.stats.blocked}</strong></span>
+                <span>Open: <strong>{p.stats.open}</strong> · Blocked: <strong style={{ color: p.stats.blocked > 0 ? 'var(--urgent-text)' : 'inherit' }}>{p.stats.blocked}</strong> <BreachedCount count={p.stats.sla_breached} /></span>
                 <button type="button" className="btn-secondary" style={{ padding: '3px 9px', fontSize: '11.5px' }} onClick={() => navigate(`/projects/${p.slug}`)}>
                   Queue →
                 </button>
@@ -105,6 +108,7 @@ export const DeveloperWorkspacePage: React.FC<{ onSelectTicket: (id: string) => 
                   <td>
                     <span className={`badge ${t.status.is_closed ? 'badge-resolved' : 'badge-progress'}`}>{t.status.name}</span>
                     {t.is_blocked && <span className="badge badge-critical" style={{ marginLeft: '6px' }}>BLOCKED</span>}
+                    <div style={{ marginTop: '3px' }}><SlaBadge sla={t.sla} isClosed={t.status.is_closed} /></div>
                   </td>
                   <td>{t.deadline_date || '—'}</td>
                 </tr>

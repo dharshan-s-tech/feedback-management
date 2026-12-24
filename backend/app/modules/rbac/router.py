@@ -199,6 +199,7 @@ async def list_options(_: User = Depends(get_session_user)):
         "taxonomy_visibilities": as_list(TAXONOMY_VISIBILITIES),
         "comment_visibilities": as_list(COMMENT_VISIBILITIES),
         "shift_suggestions": [{"value": s, "label": s} for s in settings.SHIFT_SUGGESTIONS],
+        "sla_max_minutes": settings.SLA_MAX_MINUTES,
         "version": settings.VERSION,
     }
 

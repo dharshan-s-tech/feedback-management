@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { Activity, ArrowLeft, Calendar, Edit3, FolderGit2, Layers, ListChecks, Mail, Plus, Users } from 'lucide-react';
+import { Activity, ArrowLeft, Calendar, Clock, Edit3, FolderGit2, Layers, ListChecks, Mail, Plus, Users } from 'lucide-react';
 import { apiFetch, ProjectDetail } from '../lib/api';
 import { landingRoute } from '../lib/access';
 import { useOptions } from '../lib/options';
@@ -10,6 +10,7 @@ import { useAuth } from '../context/AuthContext';
 import { QueryCard, SpaceBadge } from '../components/Feedback';
 import { ProjectHealth } from '../components/ProjectHealth';
 import { ProjectSetup } from '../components/ProjectSetup';
+import { SlaTimerList, SlaTimersModal } from '../components/SlaControls';
 import { Tabs } from '../components/Tabs';
 import { FeedbackWorkspacePage } from './FeedbackWorkspacePage';
 
@@ -99,6 +100,7 @@ const card = { display: 'flex', flexDirection: 'column', gap: '12px' } as const;
 const HealthTab: React.FC<{ project: ProjectDetail; canEdit: boolean }> = ({ project, canEdit }) => {
   const { labelOf } = useOptions();
   const [editing, setEditing] = useState(false);
+  const [editingTimers, setEditingTimers] = useState(false);
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
       <div className="ops-card" style={card}>
@@ -107,6 +109,14 @@ const HealthTab: React.FC<{ project: ProjectDetail; canEdit: boolean }> = ({ pro
         )}
         <ProjectHealth project={project} stats={project.stats} editing={editing} onDone={() => setEditing(false)} />
       </div>
+      <div className="ops-card" style={card}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+          <div style={cardTitle}><Clock size={14} color="var(--primary)" /> SLA Timers</div>
+          {canEdit && <button type="button" className="btn-secondary" onClick={() => setEditingTimers(true)}><Edit3 size={13} /> Edit Timers</button>}
+        </div>
+        <SlaTimerList timers={project.sla_minutes} />
+      </div>
+      {editingTimers && <SlaTimersModal project={project} onClose={() => setEditingTimers(false)} />}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 320px), 1fr))', gap: '16px' }}>
         <div className="ops-card" style={card}>
           <div style={cardTitle}><FolderGit2 size={14} color="var(--primary)" /> Teams ({project.teams.length})</div>

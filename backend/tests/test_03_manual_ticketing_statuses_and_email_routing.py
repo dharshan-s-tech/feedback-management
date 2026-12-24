@@ -1,7 +1,10 @@
+import datetime
 import uuid
 import pytest
 from httpx import AsyncClient
-from tests.conftest import login_as
+from sqlalchemy import update
+from app.models import Ticket
+from tests.conftest import TestSessionLocal, login_as
 
 
 @pytest.mark.asyncio
@@ -118,3 +121,87 @@ async def test_inbound_email_dedup_scrubber_and_email_logs(client: AsyncClient):
     logs = await client.get("/notifications/email-logs")
     assert logs.status_code == 200
     assert len(logs.json()["data"]) >= 1
+
+
+@pytest.mark.asyncio
+async def test_admin_sla_config_and_breach_alerts_for_devs_and_admins(client: AsyncClient):
+    await login_as(client, "superadmin@opsdesk-test.com")
+    proj = next(p for p in (await client.get("/projects")).json()["data"] if p["code"] == "EXTA")
+
+    # Unconfigured project starts with empty sla_minutes (no hardcoded default timers)
+    init_schema = (await client.get(f"/projects/{proj['id']}/ticket-schema")).json()
+    assert init_schema["sla_minutes"] == {}
+    no_sla_res = await client.post(
+        "/tickets",
+        json={
+            "project_id": proj["id"],
+            "severity": "critical",
+            "subject": "Unconfigured SLA rejected",
+            "original_description": "Should require configured timer or duration",
+            "sla_enabled": True,
+        },
+    )
+    assert no_sla_res.status_code == 422
+
+    # Configure per-severity SLA timers for EXTA
+    patch_sla = await client.patch(
+        f"/projects/{proj['id']}",
+        json={"sla_minutes": {"critical": 15, "high": 60, "medium": 180, "low": 720}},
+    )
+    assert patch_sla.status_code == 200, patch_sla.text
+
+    schema = (await client.get(f"/projects/{proj['id']}/ticket-schema")).json()
+    assert schema["sla_minutes"]["critical"] == 15
+    assert schema["capabilities"]["can_set_sla"] is True
+
+    # Raise a critical ticket with SLA enabled -> picks up 15m timer automatically
+    c_res = await client.post(
+        "/tickets",
+        json={
+            "project_id": proj["id"],
+            "severity": "critical",
+            "subject": "SLA critical checkout failure",
+            "original_description": "Verify SLA timer and breach alert behavior",
+            "sla_enabled": True,
+        },
+    )
+    assert c_res.status_code == 201, c_res.text
+    tid = c_res.json()["ticket"]["id"]
+
+    t_active = (await client.get(f"/tickets/{tid}")).json()["ticket"]
+    assert t_active["sla"]["enabled"] is True
+    assert t_active["sla"]["minutes"] == 15
+    assert t_active["sla"]["is_breached"] is False
+    assert t_active["sla"]["status"] == "active"
+
+    # Simulate timer expiry on the DB ticket row
+    past = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=5)
+    async with TestSessionLocal() as db:
+        await db.execute(update(Ticket).where(Ticket.id == uuid.UUID(tid)).values(sla_due_at=past))
+        await db.commit()
+
+    # Admin and Junior Dev both see the BREACHED alert
+    admin_alerts = (await client.get("/tickets/sla-alerts")).json()
+    assert any(a["id"] == tid and a["sla"]["is_breached"] is True for a in admin_alerts["alerts"])
+
+    await login_as(client, "junior@opsdesk-test.com")
+    dev_alerts = (await client.get("/tickets/sla-alerts")).json()
+    assert any(a["id"] == tid and a["sla"]["is_breached"] is True for a in dev_alerts["alerts"])
+    dev_breached_list = (await client.get("/tickets?sla_breached=true")).json()["data"]
+    assert any(t["id"] == tid and t["sla"]["status"] == "breached" for t in dev_breached_list)
+
+    # Clients do NOT see SLA timers or internal breach alerts
+    await login_as(client, "clienta@opsdesk-test.com")
+    client_alerts = (await client.get("/tickets/sla-alerts")).json()
+    assert client_alerts["total"] == 0
+    client_ticket = (await client.get(f"/tickets/{tid}")).json()["ticket"]
+    assert client_ticket["sla"] is None
+
+    # Closing the ticket clears it from active breach alerts while preserving historical state
+    await login_as(client, "superadmin@opsdesk-test.com")
+    closed_ws = next(s for s in (await client.get("/statuses")).json()["data"] if s["name"] == "Closed")
+    assert (await client.patch(f"/tickets/{tid}", json={"status_id": closed_ws["id"]})).status_code == 200
+    alerts_after_close = (await client.get("/tickets/sla-alerts")).json()["alerts"]
+    assert not any(a["id"] == tid for a in alerts_after_close)
+    t_closed = (await client.get(f"/tickets/{tid}")).json()["ticket"]
+    assert t_closed["sla"]["status"] == "closed_breached"

@@ -1,3 +1,5 @@
+import type { SlaTimers, TicketSla } from './sla';
+
 export type Archetype = 'admin' | 'business_support' | 'developer' | 'client';
 export type SpaceType = 'internal' | 'external';
 export type Severity = 'critical' | 'high' | 'medium' | 'low';
@@ -55,6 +57,7 @@ export interface ProjectStats {
   blocked: number;
   closed: number;
   needs_translation: number;
+  sla_breached: number;
 }
 
 export interface ProjectItem {
@@ -68,6 +71,7 @@ export interface ProjectItem {
   status: string;
   health_summary?: string | null;
   custom_settings: Record<string, unknown>;
+  sla_minutes: SlaTimers | null; // null for clients
   stats: ProjectStats;
   teams: Array<{ id: string; name: string; team_type: string }>;
 }
@@ -165,6 +169,7 @@ export interface TicketRow {
     scan_verdict: string;
     is_resolution_proof: boolean;
   }>;
+  sla: TicketSla | null; // null for clients
   aging_minutes: number;
   created_at: string;
   updated_at: string;

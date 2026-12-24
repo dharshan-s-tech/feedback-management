@@ -41,6 +41,7 @@ from app.models import (
     User,
     WorkflowStatus,
 )
+from app.services import sla_service
 from app.services.audit_service import record_audit
 from app.services.email_service import email_dispatcher
 from app.services.ticket_service import (
@@ -69,6 +70,8 @@ class TicketCreate(BaseModel):
     assigned_team_id: Optional[uuid.UUID] = None
     action_owner_id: Optional[uuid.UUID] = None
     source: Optional[str] = Field(None, max_length=32)
+    sla_enabled: bool = False
+    sla_minutes: Optional[int] = Field(None, ge=1)  # default: the project's timer for the severity
     custom_fields: Dict[str, Any] = Field(default_factory=dict)
 
 
@@ -87,6 +90,8 @@ class TicketUpdate(BaseModel):
     deadline_date: Optional[datetime.date] = None
     assigned_team_id: Optional[uuid.UUID] = None
     action_owner_id: Optional[uuid.UUID] = None
+    sla_enabled: Optional[bool] = None
+    sla_minutes: Optional[int] = Field(None, ge=1)
 
 
 class BulkTicketUpdate(BaseModel):
@@ -131,6 +136,7 @@ class TicketFilters:
     only_mine: bool = Query(False)
     only_blocked: bool = Query(False)
     assigned_to_me: bool = Query(False)
+    sla_breached: bool = Query(False)
 
 
 @dataclass
@@ -208,6 +214,8 @@ async def _build_filtered_ticket_stmt(db: AsyncSession, user: User, filters: Tic
         stmt = stmt.where(Ticket.action_owner_id == user.id)
     if filters.only_blocked:
         stmt = stmt.where(Ticket.is_blocked.is_(True))
+    if filters.sla_breached and role.dashboard_archetype != "client":
+        stmt = stmt.where(sla_service.is_breached())
     if filters.search:
         q = f"%{filters.search.strip()}%"
         stmt = stmt.where(
@@ -295,6 +303,7 @@ async def _serialize_ticket_row(
             else {"leader": rule.leader_name, "to_emails": rule.to_emails, "cc_emails": rule.cc_emails}
         ),
         "attachments": att_map.get(t.id, []),
+        "sla": None if is_client else sla_service.serialize_timer(t, ws.is_closed),
         "aging_minutes": aging_mins,
         "created_at": t.created_at.isoformat(),
         "updated_at": t.updated_at.isoformat(),
@@ -351,6 +360,40 @@ async def list_tickets(
 
     data = [await _serialize_ticket_row(db, r, role.dashboard_archetype, routing_map, att_map) for r in rows]
     return {"data": data, "total": total, "page": page, "page_size": page_size}
+
+
+@router.get("/tickets/sla-alerts")
+async def get_sla_alerts(
+    filters: TicketFilters = Depends(),
+    limit: int = Query(30, ge=1, le=100),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Open tickets past their SLA time, longest overdue first. Always empty for clients."""
+    filters.sla_breached = True
+    stmt, role = await _build_filtered_ticket_stmt(db, user, filters)
+    if role.dashboard_archetype == "client":
+        return {"total": 0, "alerts": []}
+    total = (await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one()
+    rows = (await db.execute(stmt.order_by(Ticket.sla_due_at.asc()).limit(limit))).all()
+    return {
+        "total": total,
+        "alerts": [
+            {
+                "id": str(t.id),
+                "serial_no": t.serial_no,
+                "ticket_number": t.ticket_number,
+                "subject": t.subject,
+                "severity": t.severity,
+                "project": {"id": str(p.id), "code": p.code, "slug": p.slug, "name": p.name},
+                "module_name": mod.name if mod else None,
+                "status_name": ws.name,
+                "action_owner_name": owner.name if owner else None,
+                "sla": sla_service.serialize_timer(t, ws.is_closed),
+            }
+            for t, p, mod, _, ws, owner in rows
+        ],
+    }
 
 
 @router.get("/tickets/survey-charts")
@@ -482,6 +525,10 @@ async def create_ticket(
             _assert_can_assign(user, perms, await validate_assignee(db, payload.action_owner_id))
         if payload.assigned_team_id:
             await validate_team(db, payload.assigned_team_id)
+    if payload.sla_enabled:
+        if is_client:
+            raise HTTPException(status_code=403, detail="Not authorized to set an SLA timer")
+        assert_any_permission(user, perms, *sla_service.SET_TIMER_PERMISSIONS)
 
     # Enforce exclusive module & category belong to this project
     mod_obj: Optional[ProjectModule] = None
@@ -547,6 +594,8 @@ async def create_ticket(
         action_owner_id=action_owner_id,
         custom_fields={k: v for k, v in payload.custom_fields.items() if k != "reporter_email"},
     )
+    if payload.sla_enabled:
+        sla_service.start_timer(ticket, proj, payload.sla_minutes)
     db.add(ticket)
     await db.flush()
 
@@ -684,13 +733,14 @@ async def _apply_ticket_changes(
     """
     if isinstance(values.get("subject"), str):
         values["subject"] = values["subject"].strip()
+    timer_enabled, timer_minutes = values.pop("sla_enabled", None), values.pop("sla_minutes", None)
     changed: Dict[str, Any] = {}
     for key, value in values.items():
         current = getattr(ticket, key)
         if value == current or (value is None and key not in CLEARABLE_FIELDS) or (value == "" and current is None):
             continue
         changed[key] = value
-    if not changed:
+    if not changed and timer_enabled is None and timer_minutes is None:
         return []
 
     for key in changed:
@@ -755,6 +805,21 @@ async def _apply_ticket_changes(
 
     for key, value in changed.items():
         setattr(ticket, key, value)
+
+    is_closed = (new_status or old_status).is_closed
+    sla_service.record_status_change(ticket, old_status.is_closed, is_closed)
+    if timer_enabled is False:
+        if sla_service.clear_timer(ticket):
+            assert_any_permission(user, perms, *sla_service.SET_TIMER_PERMISSIONS)
+            changes.append("removed the SLA timer")
+    elif timer_enabled or timer_minutes:
+        if sla_service.start_timer(ticket, proj, timer_minutes):
+            assert_any_permission(user, perms, *sla_service.SET_TIMER_PERMISSIONS)
+            if is_closed:
+                raise HTTPException(status_code=422, detail="A closed ticket cannot get a new SLA timer")
+            changes.append(f"SLA timer: {ticket.sla_minutes} minutes from now")
+    if not changes:
+        return []
 
     await record_audit(
         db,

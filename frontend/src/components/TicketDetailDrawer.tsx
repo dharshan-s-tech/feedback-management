@@ -8,10 +8,14 @@ import { refreshTicketData } from '../lib/refresh';
 import { useAuth } from '../context/AuthContext';
 import { useDialog } from '../lib/useDialog';
 import { CheckField, Field } from './Modal';
+import { formatMinutes, SlaTimers } from '../lib/sla';
 import { FormError } from './Feedback';
+import { DurationInput, SlaBadge } from './SlaControls';
 
 interface TicketSchema {
   editable_fields: string[];
+  capabilities: { can_set_sla: boolean };
+  sla_minutes: SlaTimers | null;
   modules: Array<{ id: string; name: string }>;
   categories: Array<{ id: string; name: string }>;
   statuses: WorkflowStatusItem[];
@@ -32,6 +36,8 @@ const triageOf = (ticket: TicketRow) => ({
   is_client_visible: ticket.is_client_visible,
   is_blocked: ticket.is_blocked,
   blocker_reason: ticket.blocker_reason ?? '',
+  sla_enabled: Boolean(ticket.sla?.enabled),
+  sla_minutes: ticket.sla?.minutes ?? null,
 });
 type Triage = ReturnType<typeof triageOf>;
 
@@ -179,7 +185,8 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
   const nextStatus = schema?.statuses.find((s) => s.id === triage?.status_id);
   const can = (field: string) => Boolean(schema?.editable_fields.includes(field));
   const canAssign = Boolean(schema?.assignable_users.length);
-  const canSave = canAssign || Boolean(schema?.editable_fields.length);
+  const canSetSla = Boolean(schema?.capabilities.can_set_sla) && !ticket?.status.is_closed;
+  const canSave = canAssign || canSetSla || Boolean(schema?.editable_fields.length);
   // The stored choice stays visible even if it can no longer be picked, e.g. an archived module
   const stored = (current: { id: string; name: string } | null, options: Array<{ id: string }>) =>
     current && !options.some((o) => o.id === current.id) ? <option value={current.id}>{current.name}</option> : null;
@@ -233,6 +240,7 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
                   {ticket.is_blocked && !isClient && (
                     <span className="badge badge-critical">BLOCKED</span>
                   )}
+                  <SlaBadge sla={ticket.sla} isClosed={ticket.status.is_closed} />
                 </div>
                 <h2 style={{ fontSize: '17px', fontWeight: 700 }}>{ticket.subject}</h2>
                 <div style={{ fontSize: '12px', color: 'var(--text-subtle)', marginTop: '2px' }}>
@@ -488,6 +496,21 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
                         style={{ width: '100%', height: '32px', padding: '0 8px', marginTop: '8px' }}
                       />
                     )}
+                  </div>
+
+                  <div style={{ padding: '10px', borderRadius: '8px', border: '1px solid var(--border-subtle)', backgroundColor: 'var(--bg-card-subtle)', display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '8px' }}>
+                    <CheckField label="SLA timer" disabled={!canSetSla} checked={triage.sla_enabled} onChange={(sla_enabled) => set({ sla_enabled })} />
+                    {triage.sla_enabled && (
+                      <DurationInput
+                        key={ticket.sla?.minutes}
+                        label="SLA duration"
+                        disabled={!canSetSla}
+                        minutes={triage.sla_minutes}
+                        onChange={(sla_minutes) => set({ sla_minutes })}
+                        placeholder={formatMinutes(schema.sla_minutes?.[triage.severity])}
+                      />
+                    )}
+                    {canSetSla && triage.sla_enabled && <small style={{ color: 'var(--text-subtle)' }}>A changed duration counts from the moment you save.</small>}
                   </div>
 
                   {ticket.routing_preview && (

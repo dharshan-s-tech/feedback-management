@@ -42,6 +42,7 @@ from app.models import (
 )
 from app.models.project import slugify_project_name
 from app.modules.evidence_vault.router import vault_path
+from app.services import sla_service
 from app.services.audit_service import record_audit
 from app.services.ticket_service import FIELD_PERMISSIONS
 
@@ -60,6 +61,7 @@ class ProjectCreate(BaseModel):
     team_ids: List[uuid.UUID] = Field(default_factory=list)
     initial_modules: List[str] = Field(default_factory=list)
     initial_categories: List[str] = Field(default_factory=list)
+    sla_minutes: Optional[Dict[str, Optional[int]]] = None  # per severity
 
 
 class ProjectUpdate(BaseModel):
@@ -69,6 +71,7 @@ class ProjectUpdate(BaseModel):
     status: Optional[str] = Field(None, pattern=one_of(PROJECT_STATUSES))
     health_summary: Optional[str] = None
     custom_settings: Optional[Dict[str, Any]] = None
+    sla_minutes: Optional[Dict[str, Optional[int]]] = None  # per severity; null removes a timer
 
 
 class AssignMemberPayload(BaseModel):
@@ -209,6 +212,7 @@ async def _ticket_stats(
             func.count(case((is_open, 1))),
             func.count(case((is_open & Ticket.is_blocked.is_(True), 1))),
             func.count(case((untranslated, 1))),
+            func.count(case((sla_service.is_breached(), 1))),
         )
         .join(WorkflowStatus, Ticket.status_id == WorkflowStatus.id)
         .where(Ticket.project_id.in_(project_ids), Ticket.is_deleted.is_(False))
@@ -216,14 +220,16 @@ async def _ticket_stats(
     )
     if is_client:
         stmt = stmt.where(Ticket.is_client_visible.is_(True))
-    stats = {pid: {"total": 0, "open": 0, "closed": 0, "blocked": 0, "needs_translation": 0} for pid in project_ids}
-    for pid, total, open_count, blocked, needs_translation in (await db.execute(stmt)).all():
+    empty = {"total": 0, "open": 0, "closed": 0, "blocked": 0, "needs_translation": 0, "sla_breached": 0}
+    stats = {pid: dict(empty) for pid in project_ids}
+    for pid, total, open_count, blocked, needs_translation, sla_breached in (await db.execute(stmt)).all():
         stats[pid] = {
             "total": total,
             "open": open_count,
             "closed": total - open_count,
             "blocked": 0 if is_client else blocked,
             "needs_translation": 0 if is_client else needs_translation,
+            "sla_breached": 0 if is_client else sla_breached,
         }
     return stats
 
@@ -254,7 +260,10 @@ def _serialize_project(
         "description": p.description,
         "status": p.status,
         "health_summary": p.health_summary,
-        "custom_settings": p.custom_settings,
+        "custom_settings": {
+            k: v for k, v in (p.custom_settings or {}).items() if not (is_client and k == sla_service.SETTINGS_KEY)
+        },
+        "sla_minutes": None if is_client else sla_service.project_timers(p),
         "stats": stats,
         "teams": teams,
     }
@@ -299,7 +308,10 @@ async def create_project(
         client_org_name=payload.client_org_name if payload.space_type == "external" else None,
         description=payload.description,
         health_summary=(payload.health_summary or "").strip() or None,
-        custom_settings={"enable_rtm": False},
+        custom_settings={
+            "enable_rtm": False,
+            sla_service.SETTINGS_KEY: sla_service.merge_timers({}, payload.sla_minutes or {}),
+        },
         created_by_id=actor.id,
     )
     db.add(proj)
@@ -395,10 +407,11 @@ async def update_project(
         proj.status = payload.status
     if "health_summary" in payload.model_fields_set:
         proj.health_summary = payload.health_summary
-    if payload.custom_settings is not None:
-        merged = dict(proj.custom_settings or {})
-        merged.update(payload.custom_settings)
-        proj.custom_settings = merged
+    if payload.custom_settings is not None or payload.sla_minutes is not None:
+        custom = dict(payload.custom_settings or {})
+        timers = sla_service.merge_timers(sla_service.project_timers(proj), custom.pop(sla_service.SETTINGS_KEY, None) or {})
+        timers = sla_service.merge_timers(timers, payload.sla_minutes or {})
+        proj.custom_settings = {**(proj.custom_settings or {}), **custom, sla_service.SETTINGS_KEY: timers}
 
     await record_audit(
         db,
@@ -407,7 +420,7 @@ async def update_project(
         entity_type="project",
         entity_id=str(proj.id),
         project_id=proj.id,
-        what_changed=f"Updated project '{proj.name}' settings/health summary",
+        what_changed=f"Updated project '{proj.name}' ({', '.join(sorted(payload.model_fields_set)) or 'no fields'})",
     )
     await db.commit()
     return {"status": "success", "project": {"id": str(proj.id), "slug": proj.slug}}
@@ -1302,7 +1315,9 @@ async def get_ticket_raising_schema(
             "can_assign_owner": "ticket:assign" in perms or "ticket:assign_juniors" in perms or form_mode in ("business_support", "admin"),
             "can_mark_internal_only": form_mode != "client",
             "can_set_deadline": form_mode != "client",
+            "can_set_sla": not is_client and has_any(user, perms, *sla_service.SET_TIMER_PERMISSIONS),
         },
+        "sla_minutes": None if is_client else sla_service.project_timers(proj),
         "modules": [
             {"id": str(m.id), "name": m.name, "visibility": m.visibility, "description": m.description, "detail_label": m.detail_label}
             for m in mods

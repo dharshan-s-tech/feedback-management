@@ -6,7 +6,10 @@ import { useAuth } from '../context/AuthContext';
 import { useOptions } from '../lib/options';
 import { personLabel } from '../lib/people';
 import { refreshTicketData } from '../lib/refresh';
+import { formatMinutes, SlaTimers } from '../lib/sla';
 import { FormError } from './Feedback';
+import { CheckField } from './Modal';
+import { DurationInput } from './SlaControls';
 import { useSlideReveal } from '../lib/motion';
 import { useDialog } from '../lib/useDialog';
 
@@ -18,7 +21,9 @@ interface TicketSchemaResponse {
     can_assign_owner: boolean;
     can_mark_internal_only: boolean;
     can_set_deadline: boolean;
+    can_set_sla: boolean;
   };
+  sla_minutes: SlaTimers | null;
   modules: Array<{ id: string; name: string; visibility: string; description?: string; detail_label?: string | null }>;
   categories: Array<{ id: string; name: string; visibility: string; default_severity: Severity }>;
   severities: Severity[];
@@ -63,6 +68,8 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
   const [deadlineDate, setDeadlineDate] = useState('');
   const [assignedTeamId, setAssignedTeamId] = useState('');
   const [actionOwnerId, setActionOwnerId] = useState('');
+  const [slaEnabled, setSlaEnabled] = useState(false);
+  const [slaMinutes, setSlaMinutes] = useState<number | null>(null);
   const [moduleDetail, setModuleDetail] = useState('');
   const [files, setFiles] = useState<File[]>([]);
   const [recording, setRecording] = useState(false);
@@ -103,6 +110,8 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
       setModuleDetail('');
       setAssignedTeamId('');
       setActionOwnerId('');
+      setSlaEnabled(false);
+      setSlaMinutes(null);
     }
   }, [schema?.project.id]);
 
@@ -182,6 +191,8 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
             deadline_date: deadlineDate || null,
             assigned_team_id: assignedTeamId || null,
             action_owner_id: actionOwnerId || null,
+            sla_enabled: slaEnabled,
+            sla_minutes: slaEnabled ? slaMinutes : null,
             custom_fields:
               detailLabel && moduleDetail.trim() ? { [detailLabel]: moduleDetail.trim() } : {},
           }),
@@ -317,6 +328,15 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
                   </select>
                 </label>
               </div>
+
+              {schema.capabilities.can_set_sla && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                  <CheckField label="Start an SLA timer" checked={slaEnabled} onChange={setSlaEnabled} />
+                  {slaEnabled && (
+                    <DurationInput label="SLA timer" minutes={slaMinutes} onChange={setSlaMinutes} placeholder={formatMinutes(schema.sla_minutes?.[severity])} />
+                  )}
+                </div>
+              )}
 
               {detailLabel && (
                 <label style={{ display: 'block' }}>

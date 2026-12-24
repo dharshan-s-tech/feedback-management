@@ -79,6 +79,8 @@ Every workflow status (`workflow_statuses`) enforces deterministic operational r
 | `client_label` | Maps internal engineering states (e.g., *Fixing in Progress*) to clear client wording (e.g., *In Progress*). |
 | `auto_close_hours` | Configures background ARQ auto-transition (such as `Released -> Closed` after `72h`). |
 
+**SLA timers** are set per severity under *Project Health* and started per ticket. Staff see the time left, and a **BREACHED** alert when a ticket is still open afterwards. Saving other changes does not restart the timer; changing its duration does.
+
 ---
 
 ## 5. Inbound Email & Notification Routing Flow

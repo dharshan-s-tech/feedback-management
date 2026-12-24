@@ -144,6 +144,7 @@ erDiagram
 | `is_client_visible` | `BOOLEAN` | `NOT NULL, default=True` | Controls visibility on Client Portal |
 | `is_blocked` / `blocker_reason` | `BOOLEAN` / `TEXT` | `default=False` / `NULL` | Escalation flag for Project Pulse |
 | `deadline_date` | `DATE` | `NULL` | Target due date |
+| `sla_minutes` / `sla_due_at` / `sla_breached_at` | `INT` / `TIMESTAMPTZ` / `TIMESTAMPTZ` | `NULL` / `NULL (INDEX)` / `NULL` | Admin-configured severity SLA duration, countdown due timestamp, and historical breach timestamp |
 | `raised_by_id` / `raised_by_name` | `UUID FK` / `VARCHAR(120)` | `SET NULL` / `NOT NULL` | Reporter identity |
 | `assigned_team_id` | `UUID` | `FK -> teams.id (SET NULL), NULL` | Assigned team |
 | `action_owner_id` | `UUID` | `FK -> users.id (SET NULL), NULL, INDEX` | Responsible individual assignee |

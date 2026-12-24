@@ -11,12 +11,14 @@ import {
   ArrowDown,
   ArrowUpDown,
   Trash2,
+  Clock,
 } from 'lucide-react';
 import { Bar, BarChart, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { apiFetch, ProjectItem, TicketRow, WorkflowStatusItem } from '../lib/api';
 import { useSearchParams } from 'react-router-dom';
 import { DownloadButton, FormError, QueryCard, TableNote } from '../components/Feedback';
 import { Field, Modal } from '../components/Modal';
+import { SlaAlerts, SlaBadge, SlaTimersModal } from '../components/SlaControls';
 import { Pager } from '../components/ListControls';
 import { useOptions } from '../lib/options';
 import { personLabel, UserRow } from '../lib/people';
@@ -61,6 +63,7 @@ const NO_FILTERS = {
   date_to: '',
   search: '',
   only_mine: '',
+  sla_breached: '',
 };
 
 export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
@@ -93,6 +96,7 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
 
   const [showCharts, setShowCharts] = useState(false);
   const [showColumnsMenu, setShowColumnsMenu] = useState(false);
+  const [showTimers, setShowTimers] = useState(false);
   const [showMeetingModal, setShowMeetingModal] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkOwnerId, setBulkOwnerId] = useState('');
@@ -122,6 +126,7 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
     queryFn: () => apiFetch<{ data: ProjectItem[] }>('/projects'),
   });
   const projects = projectsRes?.data || [];
+  const project = projects.find((p) => p.id === projectId);
 
   const { data: statusesRes } = useQuery({
     queryKey: ['statuses', projectId],
@@ -325,6 +330,13 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
             </button>
           )}
 
+          {project && hasPermission('project:configure') && (
+            <button type="button" onClick={() => setShowTimers(true)} className="btn-secondary">
+              <Clock size={14} />
+              <span>SLA Timers</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setShowColumnsMenu((s) => !s)}
@@ -367,6 +379,9 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
           )}
         </div>
       </div>
+
+      {!isClient && <SlaAlerts projectId={projectId} onSelectTicket={onSelectTicket} />}
+      {showTimers && project && <SlaTimersModal project={project} onClose={() => setShowTimers(false)} />}
 
       {/* Live Survey Charts Panel */}
       {showCharts && !chartsRes && <QueryCard query={chartsQuery} />}
@@ -494,6 +509,12 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
             <input type="checkbox" checked={Boolean(filters.only_mine)} onChange={(e) => changeFilters({ only_mine: e.target.checked ? 'true' : '' })} />
             <span>Only mine</span>
           </label>
+          {!isClient && (
+            <label style={{ display: 'flex', alignItems: 'center', gap: '5px', cursor: 'pointer' }}>
+              <input type="checkbox" checked={Boolean(filters.sla_breached)} onChange={(e) => changeFilters({ sla_breached: e.target.checked ? 'true' : '' })} />
+              <span>SLA breached</span>
+            </label>
+          )}
 
           <button type="button" onClick={clearFilters} className="btn-secondary" style={{ padding: '4px 10px', fontSize: '12px' }}>
             <Filter size={12} /> Clear filters
@@ -600,6 +621,7 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
                         {t.status.name}
                       </span>
                       {t.is_blocked && !isClient && <div style={{ fontSize: '10.5px', color: 'var(--urgent-text)', marginTop: '3px', fontWeight: 600 }}>BLOCKED</div>}
+                      <div style={{ marginTop: '3px' }}><SlaBadge sla={t.sla} isClosed={t.status.is_closed} /></div>
                     </td>
                   )}
                   {visibleCols.includes('deadline') && (

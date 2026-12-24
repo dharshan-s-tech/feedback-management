@@ -15,6 +15,7 @@ from app.db.session import AsyncSessionLocal
 from app.models import Attachment, Ticket, WorkflowStatus
 from app.modules.evidence_vault.router import vault_path
 from app.modules.evidence_vault.scanner import ClamAVScanner, ScanVerdict
+from app.services import sla_service
 from app.services.audit_service import record_audit
 from app.services.email_service import email_dispatcher
 from app.services.mailbox_poller import SYNC_JOB_SECONDS, sync_due_mailboxes
@@ -70,6 +71,7 @@ async def auto_close_released_tickets(ctx) -> int:
             for t in tickets:
                 t.status_id = target_status.id
                 t.status_changed_at = now
+                sla_service.record_status_change(t, src_status.is_closed, target_status.is_closed)
                 transitioned += 1
                 await record_audit(
                     db,
