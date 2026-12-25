@@ -95,9 +95,9 @@ export const TaxonomyModal: React.FC<{ projectId: string; target: Target; onClos
             </Field>
           </>
         ) : (
-          <Field label="Default severity *">
+          <Field label="Default priority *">
             <select required {...bind('default_severity')}>
-              <option value="" disabled>Select severity...</option>
+              <option value="" disabled>Select priority...</option>
               {choices('severities').map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
             </select>
           </Field>

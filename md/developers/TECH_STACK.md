@@ -45,7 +45,7 @@ When someone opens Opsdesk in a browser on port `5173`, Nginx serves the compile
 | **TanStack Query** | `^5.108.7` | Manages API fetching, loading/error states, and automatic cache invalidation | Keeps live ticket tables, project lists, and health metrics current immediately after any edit, creation, or deletion (`staleTime: 0` on live operational queries) | `frontend/src/App.tsx`, `frontend/src/pages/`, `frontend/src/lib/` |
 | **GSAP + `@gsap/react`** | `^3.15.1` / `^2.1.2` | Animates card entrances, modal popups, tab transitions, and bulk action bars | GPU-accelerated animations that respect `prefers-reduced-motion` without blocking interactions | `frontend/src/lib/motion.ts` |
 | **Recharts** | `^3.11.3` | Renders interactive bar and pie charts for ticket breakdowns | Gives Business Support and clients visual summaries by module, severity, and status | `frontend/src/pages/FeedbackWorkspacePage.tsx` |
-| **Lucide React** | `^1.55.0` | Provides crisp vector icons for sidebars, sort arrows, status indicators, and modals | Lightweight and consistent across the Warm Beige & Espresso Brown theme | `frontend/src/` |
+| **Lucide React** | `^1.55.0` | Provides crisp vector icons for sidebars, sort arrows, status indicators, and modals | Lightweight and consistent across the Slate & Cobalt Brown theme | `frontend/src/` |
 | **Nginx** | `1.27-alpine` | Serves static production HTML/JS/CSS and proxies `/api/*` requests to `backend:8000` | Keeps frontend and API on the same origin (`:5173`), allowing secure `HttpOnly` cookies to work without CORS preflight failures | `frontend/nginx.conf`, `frontend/Dockerfile` |
 
 ---

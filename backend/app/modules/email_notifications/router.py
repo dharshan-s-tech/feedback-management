@@ -22,9 +22,12 @@ from app.core.options import MAILBOX_SYNC_STATUSES
 from app.core.sanitizer import Trimmed
 from app.db.session import get_db
 from app.models import EmailDeliveryLog, EmailRoutingRule, Project, ProjectModule, SourceMailbox, User
+from app.modules.email_ingestion.service import DISCARDED, WAITING, IngestionRejected, accept_held_email
 from app.services.audit_service import record_audit
 from app.services.email_service import SENSITIVE_EVENTS, email_dispatcher
 from app.services.mailbox_providers import CATALOGUE, available_providers, build_connection
+
+PREVIEW_LENGTH = 600
 
 router = APIRouter(tags=["Email Management & Delivery Log"])
 
@@ -424,6 +427,9 @@ async def list_email_logs(
     db: AsyncSession = Depends(get_db),
 ):
     stmt = await scope_to_projects(db, user, select(EmailDeliveryLog), EmailDeliveryLog.project_id)
+    waiting = (
+        await db.execute(select(func.count()).select_from(stmt.where(EmailDeliveryLog.status == WAITING).subquery()))
+    ).scalar_one()
     if project_id:
         stmt = stmt.where(EmailDeliveryLog.project_id == project_id)
     if status_filter:
@@ -435,6 +441,7 @@ async def list_email_logs(
                 EmailDeliveryLog.subject.icontains(q, autoescape=True),
                 EmailDeliveryLog.event_type.icontains(q, autoescape=True),
                 cast(EmailDeliveryLog.to_emails, String).icontains(q, autoescape=True),
+                EmailDeliveryLog.sender_email.icontains(q, autoescape=True),
             )
         )
     total = (await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one()
@@ -442,7 +449,8 @@ async def list_email_logs(
     rows = (await db.execute(stmt)).scalars().all()
     return {
         "total": total,
-        "statuses": ["queued", "sent", "simulated", "failed", "ingested"],
+        "statuses": [WAITING, "queued", "sent", "simulated", "failed", "ingested", DISCARDED],
+        "waiting": waiting,
         "data": [
             {
                 "id": str(r.id),
@@ -450,9 +458,12 @@ async def list_email_logs(
                 "ticket_id": str(r.ticket_id) if r.ticket_id else None,
                 "direction": r.direction,
                 "event_type": r.event_type,
+                "sender_email": r.sender_email,
                 "to_emails": r.to_emails,
                 "cc_emails": r.cc_emails,
                 "subject": r.subject,
+                # Enough to decide about an email that waits for review
+                "preview": r.body_text[:PREVIEW_LENGTH] if r.status == WAITING else None,
                 "status": r.status,
                 "error_message": r.error_message,
                 "attempts": r.attempts,
@@ -505,3 +516,65 @@ async def retry_email_log(
     )
     await db.commit()
     return {"status": "success", "delivery_status": retried.status, "new_log_id": str(retried.id)}
+
+
+async def _waiting_email(db: AsyncSession, actor: User, log_id: uuid.UUID) -> EmailDeliveryLog:
+    """Locks the email, so that two people cannot decide about it at the same time."""
+    stmt = await scope_to_projects(db, actor, select(EmailDeliveryLog), EmailDeliveryLog.project_id)
+    log = (
+        await db.execute(stmt.where(EmailDeliveryLog.id == log_id).with_for_update(of=EmailDeliveryLog))
+    ).scalar_one_or_none()
+    if not log:
+        raise HTTPException(status_code=404, detail="Email not found")
+    if log.project_id:
+        project = await db.get(Project, log.project_id)
+        await check_project_permission(db, actor, project, "email_route:manage")
+    if log.status != WAITING:
+        raise HTTPException(status_code=409, detail="Somebody already decided about this email")
+    return log
+
+
+@router.post("/notifications/email-logs/{log_id}/accept")
+async def accept_waiting_email(
+    log_id: uuid.UUID,
+    actor: User = Depends(require_permission("email_log:view")),
+    _: User = Depends(require_permission("email_route:manage")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Turns an email that waited for review into a ticket or a reply. Its sender is known from then on."""
+    log = await _waiting_email(db, actor, log_id)
+    await record_audit(
+        db,
+        actor=actor,
+        action="email.accepted",
+        entity_type="email_delivery_log",
+        entity_id=str(log.id),
+        project_id=log.project_id,
+        what_changed=f"Accepted the email '{log.subject}' from {log.sender_email}",
+    )
+    try:
+        return await accept_held_email(db, log)
+    except IngestionRejected as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@router.post("/notifications/email-logs/{log_id}/discard")
+async def discard_waiting_email(
+    log_id: uuid.UUID,
+    actor: User = Depends(require_permission("email_log:view")),
+    _: User = Depends(require_permission("email_route:manage")),
+    db: AsyncSession = Depends(get_db),
+):
+    log = await _waiting_email(db, actor, log_id)
+    log.status = DISCARDED
+    await record_audit(
+        db,
+        actor=actor,
+        action="email.discarded",
+        entity_type="email_delivery_log",
+        entity_id=str(log.id),
+        project_id=log.project_id,
+        what_changed=f"Discarded the email '{log.subject}' from {log.sender_email}",
+    )
+    await db.commit()
+    return {"status": "success"}

@@ -43,7 +43,7 @@ from app.models import (
     WorkflowStatus,
 )
 from app.models.project import slugify_project_name
-from app.modules.evidence_vault.router import vault_path
+from app.modules.evidence_vault.storage import vault_path
 from app.services import sla_service
 from app.services.audit_service import record_audit
 from app.services.project_flag_service import sync_project_flag_sequence, sync_project_flags
@@ -503,7 +503,7 @@ async def delete_project(
             await db.execute(
                 select(Attachment.storage_key)
                 .join(Ticket, Ticket.id == Attachment.ticket_id)
-                .where(Ticket.project_id == proj.id)
+                .where(Ticket.project_id == proj.id, Attachment.storage_key.is_not(None))
             )
         ).scalars()
     )

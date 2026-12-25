@@ -35,6 +35,7 @@ from app.core.options import (
     TICKET_SOURCES,
     as_list,
     one_of,
+    upload_types,
 )
 from app.core.permissions import PERMISSION_GROUPS, describe, describe_all
 from app.core.security import NewPassword, hash_password_async
@@ -212,6 +213,7 @@ async def list_options(_: User = Depends(get_session_user)):
         "comment_visibilities": as_list(COMMENT_VISIBILITIES),
         "status_tones": as_list(STATUS_TONES),
         "scan_verdicts": as_list(SCAN_VERDICTS),
+        "upload_types": as_list(upload_types(settings.ALLOWED_UPLOAD_MIME_TYPES)),
         "shift_suggestions": [{"value": s, "label": s} for s in settings.SHIFT_SUGGESTIONS],
         "sla_max_minutes": settings.SLA_MAX_MINUTES,
         "version": settings.VERSION,

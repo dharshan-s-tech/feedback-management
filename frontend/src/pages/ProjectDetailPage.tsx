@@ -81,7 +81,7 @@ export const ProjectDetailPage: React.FC<{
         </div>
         {(can('ticket:create_client') || (!isClient && can('ticket:create_internal'))) && (
           <button type="button" onClick={() => onRaiseForProject(project.id)} className="btn-primary">
-            <Plus size={14} /> {isClient ? 'Send Feedback' : 'New Ticket'}
+            <Plus size={14} /> New Ticket
           </button>
         )}
       </div>
@@ -125,7 +125,7 @@ const HealthTab: React.FC<{ project: ProjectDetail; canEdit: boolean }> = ({ pro
           <div style={cardTitle}><FolderGit2 size={14} color="var(--primary)" /> Teams ({project.teams.length})</div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', fontSize: '12.5px', color: 'var(--text-subtle)' }}>
             {project.teams.length === 0 && 'No teams assigned yet.'}
-            {project.teams.map((t) => <span key={t.id} className="badge badge-medium">{t.name} · {labelOf('team_types', t.team_type)}</span>)}
+            {project.teams.map((t) => <span key={t.id} className="badge badge-normal">{t.name} · {labelOf('team_types', t.team_type)}</span>)}
           </div>
         </div>
         <div className="ops-card" style={card}>

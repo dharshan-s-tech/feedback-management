@@ -168,7 +168,7 @@ def project_access_label(role: Role) -> str:
     if spaces == set(SPACE_TYPES):
         return "All projects"
     if spaces:
-        return f"All {', '.join(SPACE_TYPES[s] for s in SPACE_TYPES if s in spaces)} projects"
+        return f"All {', '.join(SPACE_TYPES[s] for s in SPACE_TYPES if s in spaces)}"
     return "Assigned projects only"
 
 

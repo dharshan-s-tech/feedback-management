@@ -8,7 +8,9 @@ import {
   FolderKanban,
   LogOut,
   Menu,
+  Moon,
   Plus,
+  Sun,
   Layers,
   Users,
 } from 'lucide-react';
@@ -27,7 +29,7 @@ interface AppShellProps {
 }
 
 export const AppShell: React.FC<AppShellProps> = ({ children, onRaiseTicket, onSelectTicket }) => {
-  const { user, logout, hasPermission, previewRole } = useAuth();
+  const { user, logout, hasPermission, previewRole, theme, toggleTheme } = useAuth();
   const navigate = useNavigate();
   const { labelOf, version } = useOptions();
   const sidebarRef = useSidebarEntrance();
@@ -200,87 +202,6 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onRaiseTicket, onS
               );
             })}
         </nav>
-
-        {/* User Footer */}
-        <div
-          style={{
-            padding: '12px',
-            borderTop: '1px solid var(--border-sidebar)',
-            backgroundColor: 'rgba(0,0,0,0.2)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: '6px',
-          }}
-        >
-          <NavLink
-            to="/profile"
-            title="View & edit your profile"
-            style={({ isActive }) => ({
-              display: 'flex',
-              alignItems: 'center',
-              gap: '10px',
-              minWidth: 0,
-              flex: 1,
-              padding: '5px 6px',
-              borderRadius: '6px',
-              textDecoration: 'none',
-              backgroundColor: isActive ? 'var(--bg-sidebar-active)' : 'transparent',
-              transition: 'background-color 0.15s ease',
-            })}
-          >
-            <div
-              style={{
-                width: '34px',
-                height: '34px',
-                borderRadius: '50%',
-                backgroundColor: 'var(--bg-sidebar-active)',
-                color: 'var(--text-on-dark)',
-                fontWeight: 700,
-                fontSize: '12px',
-                position: 'relative',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                flexShrink: 0,
-              }}
-            >
-              {user.initials}
-              {!isClient && (
-                <span
-                  style={{
-                    position: 'absolute',
-                    bottom: 0,
-                    right: 0,
-                    width: '9px',
-                    height: '9px',
-                    borderRadius: '50%',
-                    border: '2px solid var(--bg-sidebar)',
-                    backgroundColor: AVAILABILITY_COLORS[user.availability],
-                  }}
-                />
-              )}
-            </div>
-            <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: '12.5px', fontWeight: 600, color: 'var(--text-on-dark)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {user.name}
-              </div>
-              <div style={{ fontSize: '11px', color: 'var(--text-on-dark-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {user.role.name}{isClient ? '' : ` · ${labelOf('availabilities', user.availability)}`}
-              </div>
-            </div>
-          </NavLink>
-
-          <button
-            type="button"
-            onClick={handleLogout}
-            title="Sign out"
-            aria-label="Sign out"
-            style={{ background: 'transparent', border: 'none', color: 'var(--text-on-dark-muted)', cursor: 'pointer', padding: '5px', display: 'inline-flex', alignItems: 'center' }}
-          >
-            <LogOut size={15} />
-          </button>
-        </div>
       </aside>
 
       {/* Main Content */}
@@ -295,16 +216,34 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onRaiseTicket, onS
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
             {!isClient && <StaffUpdates onSelectTicket={onSelectTicket} />}
+            <button type="button" className="btn-secondary" onClick={toggleTheme} aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'} title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}>
+              {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
+            </button>
             {!onProjectPage && <button
               type="button"
               onClick={onRaiseTicket}
               disabled={noProjects}
               title={noProjects ? isClient ? 'No projects are assigned to your account yet. Please contact support.' : 'You are not assigned to any project yet' : undefined}
               className="btn-primary"
+              aria-label="New Ticket"
             >
               <Plus size={14} />
-              <span>{isClient ? 'Send Feedback' : 'New Ticket'}</span>
+              <span className="topbar-text">New Ticket</span>
             </button>}
+
+            <NavLink to="/profile" className="topbar-profile" title="View & edit your profile" aria-label="Profile">
+              <span className="topbar-avatar">
+                {user.initials}
+                {!isClient && <span className="topbar-availability" style={{ backgroundColor: AVAILABILITY_COLORS[user.availability] }} />}
+              </span>
+              <span className="topbar-person">
+                <strong>{user.name}</strong>
+                <span>{user.role.name}{isClient ? '' : ` · ${labelOf('availabilities', user.availability)}`}</span>
+              </span>
+            </NavLink>
+            <button type="button" className="btn-secondary" onClick={handleLogout} title="Sign out" aria-label="Sign out">
+              <LogOut size={14} />
+            </button>
           </div>
         </header>
 

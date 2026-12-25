@@ -97,7 +97,7 @@ export const DeveloperWorkspacePage: React.FC<{ onSelectTicket: (id: string) => 
               <th>ID</th>
               <th>Project</th>
               <th>Module</th>
-              <th>Severity</th>
+              <th>Priority</th>
               <th>Subject</th>
               <th>Status</th>
               <th>Deadline</th>
@@ -167,7 +167,7 @@ export const ClientPortalPage: React.FC<{
         <div>
           <h1 style={{ fontSize: '23px', fontWeight: 700 }}>{PAGE_NAMES.client}</h1>
           <p style={{ fontSize: '13px', color: 'var(--text-subtle)' }}>
-            Welcome back, {user?.name}. Send feedback about your projects and follow what happens with it.
+            Welcome back, {user?.name}. Add a ticket for one of your projects and follow what happens with it.
           </p>
         </div>
       </div>
@@ -177,7 +177,7 @@ export const ClientPortalPage: React.FC<{
       {!projectsQuery.data ? (
         <QueryCard query={projectsQuery} />
       ) : projects.length === 0 ? (
-        <EmptyState icon={Layers} title="No projects yet" text="No projects are assigned to your account yet. Please contact support. As soon as you are added to a project, you can send feedback and follow it here." />
+        <EmptyState icon={Layers} title="No projects yet" text="No projects are assigned to your account yet. Please contact support. As soon as you are added to a project, you can add tickets and follow them here." />
       ) : (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(340px, 1fr))', gap: '16px', marginBottom: '24px' }}>
           {projects.map((p) => (
@@ -200,7 +200,7 @@ export const ClientPortalPage: React.FC<{
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '12.5px' }}>
                 <span><Link to={ticketsLink(p.id, { is_closed: 'false' })} style={{ color: 'inherit' }}>Open: <strong>{p.stats.open}</strong></Link> · <Link to={ticketsLink(p.id, { is_closed: 'true' })} style={{ color: 'inherit' }}>Closed: <strong>{p.stats.closed}</strong></Link></span>
                 <button type="button" className="btn-primary" onClick={() => onRaiseForProject(p.id)}>
-                  <Plus size={14} /> Send Feedback
+                  <Plus size={14} /> New Ticket
                 </button>
               </div>
             </div>
@@ -209,9 +209,9 @@ export const ClientPortalPage: React.FC<{
       )}
 
       <div className="cli-anim" style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap', marginBottom: '10px' }}>
-        <h2 style={{ fontSize: '14px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-subtle)' }}>Recent Feedback</h2>
+        <h2 style={{ fontSize: '14px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-subtle)' }}>Recent Tickets</h2>
         <Tabs items={RECENT_FILTERS} value={isClosed} onChange={setIsClosed} />
-        <Link to="/feedback" style={{ marginLeft: 'auto', fontSize: '12.5px', color: 'var(--primary)' }}>View all feedback →</Link>
+        <Link to="/feedback" style={{ marginLeft: 'auto', fontSize: '12.5px', color: 'var(--primary)' }}>View all tickets →</Link>
       </div>
       <div className="ops-card cli-anim" style={{ padding: 0, overflowX: 'auto' }}>
         <table className="ops-table">
@@ -227,7 +227,7 @@ export const ClientPortalPage: React.FC<{
             </tr>
           </thead>
           <tbody>
-            <TableNote colSpan={7} query={ticketsQuery} isEmpty={tickets.length === 0} empty={isClosed ? 'No feedback here.' : 'You have not sent any feedback yet. Use Send Feedback to report your first issue.'} />
+            <TableNote colSpan={7} query={ticketsQuery} isEmpty={tickets.length === 0} empty={isClosed ? 'No tickets here.' : 'You have no tickets yet. Use New Ticket to report your first issue.'} />
             {tickets.map((t) => (
               <tr key={t.id} {...rowProps(() => onSelectTicket(t.id))}>
                 <td className="font-mono" style={{ fontWeight: 700, color: 'var(--primary)' }}>#{t.ticket_number}</td>

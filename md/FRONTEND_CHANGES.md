@@ -58,6 +58,27 @@ Going back to version 1 or 2 as a whole also removes the screens for features th
 
 ## Changes
 
+### 2026-12-26: Top bar, links, voice to text and wording
+
+| Where | Change |
+| :--- | :--- |
+| Top bar | Light/dark button (sun or moon). Profile and "Sign out" moved here from the bottom of the menu. On phones only the icons show |
+| Attach button (`AttachMenu.tsx`), new ticket and ticket window | Opens a choice: a file from this device, or a link, for example from OneDrive. Links open in a new tab |
+| "Voice to Text" (`SpeechButton.tsx`), description and message box | The browser writes what people say, in the language of the browser. Chrome and Edge send the sound to their own service for this; browsers without this function do not show the button |
+| Microphone | The security header of the site blocked it, so "Record Voice Note" could not work either. Now allowed for the site itself |
+| Words | "Client-Facing" is "External Projects", "Internal Team Only" is "Internal Projects", "Send Feedback" is "New Ticket". Theme names are "Light Mode" and "Dark Mode"; status colors are named as they look now |
+
+### 2026-12-26: Slate & Cobalt colors
+
+Only colors changed: no names, labels, layout or functions. The previous brown and beige theme is in commit `39ad69c`.
+
+| Where | Change |
+| :--- | :--- |
+| `index.css` | New values for the existing color variables, light and dark. New variables: `--medium-*` (severity Medium is blue), `--focus-ring`, `--overlay`, `--login-glow` |
+| `index.css`, login page, ticket comments, chart | Colors that were written into the code now come from these variables |
+| Tags without a rank (visibility, team type, flag) | Use `badge-normal` (grey), so that they do not look like severity Medium |
+| Emails | Same palette. Mail programs do not know CSS variables, so the values are in `email_service.py` |
+
 ### 2026-12-25: Plain language and shortcuts per role (version 8)
 
 Goal: people without technical knowledge can use every screen. Nothing was removed; colors and layout parts are the existing ones.
@@ -226,3 +247,44 @@ Changing these would alter the existing colors:
 
 - Small grey text in the light theme has a contrast of 3.7 to 4.5 to 1. The accessibility guideline (WCAG AA) asks for 4.5.
 - Light text on the dark theme's buttons has a contrast of 3 to 1.
+
+## 2026-12-26: ticket wording and emails waiting for review
+
+| Place | Before | Now |
+| --- | --- | --- |
+| Client menu and page | "My Feedback" | "My Tickets" |
+| Client dashboard | "Recent Feedback", "View all feedback" | "Recent Tickets", "View all tickets" |
+| Client list, ticket window, profile, sign-in page | "Search feedback", "Feedback", "View Feedback", "Feedback & ticket tracking" | "Search tickets", "Your Request", "View Tickets", "Ticket tracking" |
+| Settings, Activity & Email Log | Emails from anybody became tickets | Emails from unknown senders show their text, the reason, and the buttons "Accept" and "Discard"; a button above the table shows how many wait. Same table, badges and buttons as before |
+
+The page addresses did not change.
+
+## 2026-12-26: simpler ticket table and ticket window
+
+| Place | Before | Now |
+| --- | --- | --- |
+| Status colours | Blue for everything open | Open red, in progress yellow, finished green. Still editable per status in Settings |
+| Ticket table | 7 to 8 columns, up to four lines per ticket | Order: ID, Project, Module, Status, Priority, Assigned To, Category, Summary, Date, Deadline, Raised By. One line per ticket. Category, Date and Raised By are under "Columns" |
+| All table headers | Light | Dark bar. In the ticket table it stays in view while scrolling |
+| Sorting and filters | Arrows, and a filter card with two rows of fields | One menu behind each column name, and all filters together under "Filters". Active filters are small tags above the table, with "Clear all" |
+| Toolbar | Three rows of buttons and filters | List, Board and Charts next to the title; Meeting Notes and Time Limits under "More". Below it one row: Search, Project, Filters, Columns, Export Excel. Page size and number of entries are under the table |
+| Status, Assigned To | Only in the ticket window | Can also be changed in the row |
+| Deadline | Date | "2d left", "Due today" or "Overdue 1d" when it is near |
+| Ticket number | | Copy icon |
+| Loading | "Loading..." | Grey rows |
+| Columns menu | | "Compact rows" |
+| Ticket window, header | Tags and up to five buttons | Number, title, Close. Ask Client, Blocked, Reopen and Delete are in the "..." menu |
+| Ticket window, side | All fields at once | Status, Assigned To, Priority, Deadline, Save. The rest is under "More details", which opens by itself for blocked tickets. A remark that a status needs is shown at once |
+| Comments | One button per audience | "Visible to" list and a larger text box |
+| Staff wording | "Severity", "Action Owner" | "Priority", "Assigned To" |
+
+New files: `components/Popover.tsx` (small menus) and `components/TicketCells.tsx`.
+
+## 2026-12-26: Projects page as slim rows
+
+Changed files: `pages/AdminConsolePage.tsx`, `index.css` (`.project-row`).
+
+- One row on top: search, All / External Projects / Internal Projects, New Project.
+- One slim row per project instead of cards: code, name and client, teams, Open / Blocked / Closed (still links to the tickets), "Open" and a "..." menu with Edit and Delete. A click anywhere in the row opens the project.
+- The left edge is cobalt for external and slate for internal projects.
+- The forms and the delete question are unchanged.

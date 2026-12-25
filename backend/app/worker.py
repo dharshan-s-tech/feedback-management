@@ -16,7 +16,7 @@ from app.core.deps import staff_with_access
 from app.core.logging import configure_logging
 from app.db.session import AsyncSessionLocal
 from app.models import Attachment, Project, ProjectTeam, Team, Ticket, User, WorkflowStatus
-from app.modules.evidence_vault.router import vault_path
+from app.modules.evidence_vault.storage import vault_path
 from app.modules.evidence_vault.scanner import ClamAVScanner, ScanVerdict
 from app.services import sla_service
 from app.services.audit_service import lock_audit, record_audit

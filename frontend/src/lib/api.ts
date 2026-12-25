@@ -182,6 +182,7 @@ export interface TicketRow {
     mime_type: string;
     size_bytes: number;
     scan_verdict: string;
+    link_url: string | null; // for a file that is stored elsewhere
     is_resolution_proof: boolean;
   }>;
   sla: TicketSla | null; // null for clients
@@ -352,4 +353,17 @@ export async function downloadFile(path: string, fileName: string): Promise<void
   link.download = fileName;
   link.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+/** What the signed-in person may change on the tickets of a project. */
+export interface TicketSchema {
+  editable_fields: string[];
+  capabilities: { can_set_sla: boolean; has_client: boolean; can_ask_client: boolean; can_unassign: boolean };
+  comment_visibilities: string[];
+  sla_minutes: Record<string, number | null> | null;
+  modules: Array<{ id: string; name: string }>;
+  categories: Array<{ id: string; name: string }>;
+  statuses: WorkflowStatusItem[];
+  severities: string[];
+  assignable_users: Array<{ id: string; name: string; username?: string | null; email: string; role: string }>;
 }

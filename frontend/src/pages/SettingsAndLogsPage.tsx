@@ -276,7 +276,7 @@ function MailboxesPanel() {
                 <td>{m.provider_label}</td>
                 <td>{projects.data?.data.find((p) => p.id === m.project_id)?.name ?? 'Decided per email'}</td>
                 <td>
-                  <span className={`badge ${!m.is_active ? 'badge-medium' : m.last_sync_status === 'error' ? 'badge-critical' : m.last_sync_status === 'ok' || !m.is_polled ? 'badge-resolved' : 'badge-medium'}`}>
+                  <span className={`badge ${!m.is_active ? 'badge-normal' : m.last_sync_status === 'error' ? 'badge-critical' : m.last_sync_status === 'ok' || !m.is_polled ? 'badge-resolved' : 'badge-normal'}`}>
                     {!m.is_active ? 'Paused' : m.sync_pending ? 'Checking...' : m.is_polled ? m.sync_status_label : 'Receives from mail gateway'}
                   </span>
                   {m.last_error && <div role="alert" style={{ fontSize: '11.5px', color: 'var(--urgent-text)', marginTop: '4px', maxWidth: '320px' }}>{m.last_error}</div>}
@@ -448,8 +448,10 @@ function AuditLog() {
 interface EmailLogRow {
   id: string;
   event_type: string;
+  sender_email: string | null;
   to_emails: string[];
   subject: string;
+  preview: string | null;
   status: string;
   error_message: string | null;
   can_retry: boolean;
@@ -466,11 +468,12 @@ function EmailLog() {
   const [msg, setMsg] = useState('');
   const settled = useDebounced(search);
   const canSend = hasPermission('email_route:manage');
+  const confirm = useConfirm();
 
   const query = useQuery({
     queryKey: ['email-logs', settled, status, page],
     queryFn: () =>
-      apiFetch<{ data: EmailLogRow[]; total: number; statuses: string[] }>(
+      apiFetch<{ data: EmailLogRow[]; total: number; statuses: string[]; waiting: number }>(
         `/notifications/email-logs?${toQuery({ search: settled, status_filter: status, page: String(page), limit: String(PAGE_SIZE) })}`
       ),
     placeholderData: keepPreviousData,
@@ -485,6 +488,17 @@ function EmailLog() {
       await query.refetch();
       setMsg(`Email to ${row.to_emails.join(', ')}: ${res.delivery_status}.`);
     });
+
+  // An email from an unknown sender: make it a ticket, or put it aside
+  const decide = async (row: EmailLogRow, decision: 'accept' | 'discard') => {
+    if (decision === 'discard' && !(await confirm({ title: 'Discard email', text: `The email from ${row.sender_email} does not become a ticket.`, confirmLabel: 'Discard' }))) return;
+    await submit(async () => {
+      setMsg('');
+      const res = await apiFetch<{ ticket_number?: string }>(`/notifications/email-logs/${row.id}/${decision}`, { method: 'POST' });
+      await query.refetch();
+      setMsg(res.ticket_number ? `The email was added to ticket #${res.ticket_number}.` : 'The email was discarded.');
+    });
+  };
 
   const sendTest = (e: React.FormEvent) => {
     e.preventDefault();
@@ -519,26 +533,40 @@ function EmailLog() {
           <option value="">All statuses</option>
           {(query.data?.statuses || []).map((s) => <option key={s} value={s}>{readable(s)}</option>)}
         </select>
+        {!!query.data?.waiting && !status && (
+          <button type="button" className="btn-secondary" onClick={() => { setStatus('waiting_for_review'); setPage(1); }}>
+            <Mail size={13} /> Emails waiting for review: {query.data.waiting}
+          </button>
+        )}
         <Pager page={page} pages={Math.max(1, Math.ceil(total / PAGE_SIZE))} total={total} onPage={setPage} />
       </div>
       <div className="ops-card" style={{ padding: 0 }}>
         <table className="ops-table">
-          <thead><tr><th>Time</th><th>Event</th><th>To</th><th>Subject</th><th>Status</th><th></th></tr></thead>
+          <thead><tr><th>Time</th><th>Event</th><th>From / To</th><th>Subject</th><th>Status</th><th></th></tr></thead>
           <tbody>
             <TableNote colSpan={6} query={query} isEmpty={rows.length === 0} empty="No matching emails." />
             {rows.map((e) => (
               <tr key={e.id}>
                 <td style={{ fontSize: '12px' }}>{when(e.created_at)}</td>
                 <td style={{ fontSize: '12px' }}>{readable(e.event_type)}</td>
-                <td style={{ fontSize: '12px' }}>{e.to_emails.join(', ')}</td>
-                <td>{e.subject}</td>
+                <td style={{ fontSize: '12px', overflowWrap: 'anywhere' }}>{e.sender_email && <div>From: {e.sender_email}</div>}{e.sender_email && 'To: '}{e.to_emails.join(', ')}</td>
                 <td>
-                  <span className={`badge ${e.status === 'failed' ? 'badge-critical' : e.status === 'queued' ? 'badge-medium' : 'badge-resolved'}`}>{readable(e.status)}</span>
+                  {e.subject}
+                  {e.preview && <div style={{ fontSize: '12px', color: 'var(--text-subtle)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', marginTop: '3px' }}>{e.preview}</div>}
+                </td>
+                <td>
+                  <span className={`badge ${e.status === 'failed' ? 'badge-critical' : ['queued', 'discarded'].includes(e.status) ? 'badge-normal' : e.preview ? 'badge-high' : 'badge-resolved'}`}>{readable(e.status)}</span>
                   {e.error_message && <div style={{ fontSize: '11px', color: 'var(--urgent-text)', marginTop: '3px' }}>{e.error_message}</div>}
                 </td>
                 <td>
                   {canSend && e.can_retry && (
                     <button type="button" disabled={submitting} className="btn-secondary" style={smallButton} onClick={() => retry(e)}>Send again</button>
+                  )}
+                  {canSend && e.preview && (
+                    <div style={{ display: 'flex', gap: '6px' }}>
+                      <button type="button" disabled={submitting} className="btn-secondary" style={smallButton} onClick={() => decide(e, 'accept')}>Accept</button>
+                      <button type="button" disabled={submitting} className="btn-secondary" style={smallButton} onClick={() => decide(e, 'discard')}>Discard</button>
+                    </div>
                   )}
                 </td>
               </tr>

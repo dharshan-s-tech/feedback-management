@@ -71,13 +71,17 @@ class EmailDispatcher:
         sys_from = (settings.EMAIL_FROM_ADDRESS or "").strip().lower()
         if sys_from and sys_from in clean_from:
             return True
+        if clean_from.partition("@")[0] in ("mailer-daemon", "postmaster"):
+            return True
         for k, v in (headers or {}).items():
             kl = k.lower()
             if kl == "auto-submitted" and str(v).strip().lower() != "no":
                 return True
             if kl == "return-path" and str(v).strip() == "<>":
                 return True  # bounce message
-            if kl in ("x-opsdesk-application", "x-auto-response-suppress"):
+            if kl == "precedence" and str(v).strip().lower() in ("bulk", "junk", "auto_reply"):
+                return True
+            if kl in ("x-opsdesk-application", "x-auto-response-suppress", "x-autoreply", "x-autorespond"):
                 return True
         return False
 
@@ -114,22 +118,22 @@ class EmailDispatcher:
         e = html.escape
         reply_address = f"{settings.SUPPORT_EMAIL_LOCAL}+{ticket.ticket_token}@{settings.SUPPORT_DOMAIN}"
         return f"""<!DOCTYPE html>
-<html><body style="font-family:Inter,Arial,sans-serif;background:#F5EFE6;color:#2B1F17;padding:24px;">
-  <div style="max-width:580px;margin:0 auto;background:#FCF9F4;border:1px solid #DFD3C3;border-radius:10px;overflow:hidden;">
-    <div style="padding:18px 24px;background:#2C1E16;border-bottom:3px solid #8B5A2B;">
-      <strong style="color:#FCF9F4;font-size:16px;">Opsdesk</strong>
-      <span style="float:right;background:#8B5A2B;color:#FCF9F4;font-size:11px;padding:2px 8px;border-radius:999px;">{e(badge)}</span>
+<html><body style="font-family:Inter,Arial,sans-serif;background:#F8FAFC;color:#0F172A;padding:24px;">
+  <div style="max-width:580px;margin:0 auto;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:10px;overflow:hidden;">
+    <div style="padding:18px 24px;background:#0F172A;border-bottom:3px solid #2563EB;">
+      <strong style="color:#FFFFFF;font-size:16px;">Opsdesk</strong>
+      <span style="float:right;background:#2563EB;color:#FFFFFF;font-size:11px;padding:2px 8px;border-radius:999px;">{e(badge)}</span>
     </div>
     <div style="padding:24px;">
-      <h2 style="margin:0 0 10px 0;color:#2B1F17;font-size:18px;">{e(headline)}</h2>
-      <p style="margin:0 0 18px 0;color:#5C493C;font-size:14px;line-height:1.5;">{e(intro)}</p>
-      <div style="background:#EDE4D6;border:1px solid #DFD3C3;border-radius:8px;padding:12px 16px;margin-bottom:20px;font-size:13px;color:#2B1F17;">
+      <h2 style="margin:0 0 10px 0;color:#0F172A;font-size:18px;">{e(headline)}</h2>
+      <p style="margin:0 0 18px 0;color:#475569;font-size:14px;line-height:1.5;">{e(intro)}</p>
+      <div style="background:#F1F5F9;border:1px solid #E2E8F0;border-radius:8px;padding:12px 16px;margin-bottom:20px;font-size:13px;color:#0F172A;">
         <div><strong>Ticket:</strong> #{e(ticket.ticket_number)}</div>
         <div><strong>Subject:</strong> {e(ticket.subject)}</div>
         <div><strong>Severity:</strong> {e(SEVERITIES.get(ticket.severity, ticket.severity))}</div>
       </div>
-      <a href="{e(cta_url)}" style="display:inline-block;background:#8B5A2B;color:#FCF9F4;text-decoration:none;padding:10px 18px;border-radius:6px;font-size:13px;font-weight:600;">Open in Opsdesk</a>
-      <p style="margin:18px 0 0 0;font-size:11px;color:#857061;">
+      <a href="{e(cta_url)}" style="display:inline-block;background:#2563EB;color:#FFFFFF;text-decoration:none;padding:10px 18px;border-radius:6px;font-size:13px;font-weight:600;">Open in Opsdesk</a>
+      <p style="margin:18px 0 0 0;font-size:11px;color:#5B6A80;">
         You can answer this email. Your reply is added to the ticket.<br>Reply address: <code>{e(reply_address)}</code>
       </p>
     </div>
@@ -307,6 +311,32 @@ class EmailDispatcher:
             html_content=self._render_html(f"New message from {author.name}", "New Message", ticket, message, cta_url),
         )
 
+    async def notify_email_waiting(self, db: AsyncSession, project: Project) -> None:
+        """Tells the people who get the emails of this project that one waits for a decision."""
+        rules = (
+            await db.execute(
+                select(EmailRoutingRule)
+                .where(EmailRoutingRule.project_id == project.id, EmailRoutingRule.is_active.is_(True))
+                .order_by(EmailRoutingRule.module_id.is_not(None))  # the rule of the whole project first
+            )
+        ).scalars()
+        rule = next((r for r in rules if r.notify_on_new_feedback and (r.to_emails or r.cc_emails)), None)
+        if rule:
+            await self.dispatch_and_log(
+                db,
+                project_id=project.id,
+                ticket_id=None,
+                event_type="email_waiting",
+                to_emails=rule.to_emails or [],
+                cc_emails=rule.cc_emails or [],
+                subject=f"[{project.code}] An email is waiting for your review",
+                body_text=(
+                    f"An email for {project.name} did not become a ticket yet, because its sender could not be "
+                    "checked.\nPlease accept or discard it under Settings, Activity & Email Log:\n"
+                    f"{settings.FRONTEND_BASE_URL}/settings"
+                ),
+            )
+
     async def notify_ticket_event(
         self,
         db: AsyncSession,
@@ -316,6 +346,7 @@ class EmailDispatcher:
         headline: str,
         intro: str,
         extra_to: Optional[List[str]] = None,
+        extra_intro: Optional[str] = None,  # other words for the people in extra_to
     ) -> Optional[EmailDeliveryLog]:
         """Resolves module/project EmailRoutingRule To & CC lists plus Action Owner (and backup if offline)."""
         rules = (
@@ -360,23 +391,29 @@ class EmailDispatcher:
         ).scalar_one_or_none() or "PRJ"
         cta_url = f"{settings.FRONTEND_BASE_URL}/tickets/{ticket.ticket_number}"
         subject = f"[{proj_code}] #{ticket.ticket_number} ({ticket.severity.upper()}): {ticket.subject}"
-        common: Dict[str, Any] = {
-            "project_id": ticket.project_id,
-            "ticket_id": ticket.id,
-            "event_type": event_type,
-            "subject": subject,
-            "body_text": f"{intro}\n\nTicket: #{ticket.ticket_number}\nSubject: {ticket.subject}\nOpen: {cta_url}",
-            "html_content": self._render_html(headline, event_type.replace("_", " ").title(), ticket, intro, cta_url),
-        }
+
+        def message(text: str) -> Dict[str, Any]:
+            return {
+                "project_id": ticket.project_id,
+                "ticket_id": ticket.id,
+                "event_type": event_type,
+                "subject": subject,
+                "body_text": f"{text}\n\nTicket: #{ticket.ticket_number}\nSubject: {ticket.subject}\nOpen: {cta_url}",
+                "html_content": self._render_html(
+                    headline, event_type.replace("_", " ").title(), ticket, text, cta_url
+                ),
+            }
 
         log: Optional[EmailDeliveryLog] = None
         if to_list or cc_list:
-            log = await self.dispatch_and_log(db, to_emails=to_list, cc_emails=cc_list, **common)
+            log = await self.dispatch_and_log(db, to_emails=to_list, cc_emails=cc_list, **message(intro))
         # The reporter gets a separate message so internal addresses are never disclosed to clients
         internal = {a.lower() for a in to_list + cc_list}
         for address in extra_to or []:
             if address.lower() not in internal:
-                reporter_log = await self.dispatch_and_log(db, to_emails=[address], cc_emails=[], **common)
+                reporter_log = await self.dispatch_and_log(
+                    db, to_emails=[address], cc_emails=[], **message(extra_intro or intro)
+                )
                 log = log or reporter_log
         return log
 

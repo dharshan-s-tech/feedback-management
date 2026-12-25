@@ -165,8 +165,8 @@ erDiagram
 ### Supporting Ticket Tables
 - **`ticket_comments`**: `id (UUID PK)`, `ticket_id (FK CASCADE INDEX)`, `author_id (FK users SET NULL)`, `author_name`, `author_role_label`, `visibility` (`client_public | bs_internal | dev_internal`), `content`, `is_clarification_request`, `created_at`.
 - **`meeting_notes`** & **`meeting_note_tickets`**: `meeting_notes` (`id`, `project_id`, `title`, `meeting_date`, `attendees JSONB`, `summary`, `action_items JSONB`, `created_by_id`, `created_at`) linked many-to-many with `tickets` via `meeting_note_tickets (meeting_note_id, ticket_id)`.
-- **`attachments`**: `id (UUID PK)`, `ticket_id (FK CASCADE INDEX)`, `uploaded_by_id (FK SET NULL)`, `file_name`, `mime_type`, `size_bytes`, `storage_key`, `scan_verdict` (`pending | clean | not_scanned | infected | unavailable | rejected_mime`), `is_resolution_proof`, `created_at`.
-- **`email_delivery_logs`**: `id`, `project_id`, `ticket_id`, `direction`, `event_type`, `message_id (INDEX)`, `to_emails (JSONB)`, `cc_emails (JSONB)`, `subject`, `body_text`, `status`, `error_message`, `attempts`, `created_at`.
+- **`attachments`**: `id (UUID PK)`, `ticket_id (FK CASCADE INDEX)`, `uploaded_by_id (FK SET NULL)`, `file_name`, `mime_type`, `size_bytes`, `storage_key` (empty for a link), `link_url` (address of a file kept elsewhere, e.g. OneDrive), `scan_verdict` (`pending | clean | not_scanned | infected | unavailable | rejected_mime | link`), `is_resolution_proof`, `created_at`.
+- **`email_delivery_logs`**: `id`, `project_id`, `ticket_id`, `direction`, `event_type`, `message_id (INDEX)`, `sender_email (INDEX)`, `sender_name`, `to_emails (JSONB)`, `cc_emails (JSONB)`, `subject`, `body_text`, `status`, `error_message`, `attempts`, `created_at`.
 - **`audit_logs`**: `id`, `project_id`, `ticket_id`, `ticket_serial_no (INDEX)`, `actor_id`, `actor_name`, `actor_role`, `action (INDEX)`, `module_name`, `entity_type`, `entity_id`, `what_changed`, `details_json (JSONB)`, `chain_hash (VARCHAR(64))`, `created_at (INDEX)`.
 
 ---
@@ -216,3 +216,6 @@ The `migrate` service runs `alembic upgrade head` before the application starts:
 | **`e9a1c3d5f780`** | `e9a1c3d5f780_log_indexes.py` | `d8f0b2c4e679` | Indexes on `tickets.raised_by_id` and `email_delivery_logs.created_at`. |
 | **`f0b2d4e6a891`** | `f0b2d4e6a891_reopened_by_client.py` | `e9a1c3d5f780` | Column `tickets.reopened_by_client`. |
 | **`a1c3e5f7b902`** | `a1c3e5f7b902_late_ticket_alerts.py` | `f0b2d4e6a891` | Column `tickets.sla_alerted_at`. Tickets that are already late count as announced. |
+| **`b3d5f7a9c124`** | `b3d5f7a9c124_attachment_links.py` | `a1c3e5f7b902` | Column `attachments.link_url`; `attachments.storage_key` may be empty. |
+| **`c4e6a8b0d235`** | `c4e6a8b0d235_email_review.py` | `b3d5f7a9c124` | Columns `email_delivery_logs.sender_email` and `sender_name`. |
+| **`d5f7b9c1e346`** | `d5f7b9c1e346_status_colours.py` | `c4e6a8b0d235` | No new columns. Statuses with the old default colour: Open becomes red, other open ones yellow. |

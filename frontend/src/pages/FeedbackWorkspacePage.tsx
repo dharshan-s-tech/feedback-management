@@ -1,30 +1,19 @@
 import React, { useState } from 'react';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  BarChart3,
-  Filter,
-  Search,
-  Columns3,
-  Kanban,
-  Calendar,
-  CheckSquare,
-  ArrowUp,
-  ArrowDown,
-  ArrowUpDown,
-  Trash2,
-  Clock,
-  X,
-} from 'lucide-react';
+import { ArrowDown, ArrowUp, BarChart3, Calendar, CheckSquare, ChevronDown, Clock, Columns3, Filter, Kanban, MoreHorizontal, Paperclip, RotateCcw, Search, ShieldAlert, Table2, Trash2, X } from 'lucide-react';
 import { Bar, BarChart, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { apiFetch, ProjectItem, TicketRow, WorkflowStatusItem } from '../lib/api';
 import { useLocation, useSearchParams } from 'react-router-dom';
 import { DownloadButton, FormError, QueryCard, StatusBadge, TableNote } from '../components/Feedback';
-import { Field, Modal } from '../components/Modal';
+import { MenuItem, Popover } from '../components/Popover';
+import { Tabs } from '../components/Tabs';
+import { CopyNumber, DeadlineBadge, QuickEdit } from '../components/TicketCells';
+import { AdvancedOptions, Field, Modal } from '../components/Modal';
 import { TicketBoard } from '../components/TicketBoard';
 import { SlaAlerts, SlaBadge, SlaTimersModal } from '../components/SlaControls';
 import { Pager } from '../components/ListControls';
 import { fieldNames, PAGE_NAMES, TICKET_SEARCH_ID } from '../lib/access';
-import { dayLabel, statusLabel } from '../lib/text';
+import { statusLabel } from '../lib/text';
 import { useConfirm } from '../lib/confirm';
 import { useOptions } from '../lib/options';
 import { personLabel, UserRow } from '../lib/people';
@@ -41,26 +30,42 @@ interface FeedbackWorkspacePageProps {
   lockedProjectId?: string;
 }
 
-const ALL_COLUMNS = [
-  { key: 'serial', label: 'ID' },
-  { key: 'project', label: 'Project' },
-  { key: 'module', label: 'Module' },
-  { key: 'category', label: 'Category' },
-  { key: 'date', label: 'Date' },
-  { key: 'severity', label: 'Severity' },
-  { key: 'raised_by', label: 'Raised By' },
-  { key: 'description', label: 'Description' },
-  { key: 'status', label: 'Status' },
-  { key: 'deadline', label: 'Deadline' },
-  { key: 'owner', label: 'Action Owner & Emails' },
+type SortDir = 'asc' | 'desc';
+interface Column {
+  key: string;
+  label: string;
+  /** What the server sorts by, and the names of both directions. The first one is used first. */
+  sort: string;
+  order: ReadonlyArray<readonly [SortDir, string]>;
+}
+
+const A_TO_Z = [['asc', 'Sort A to Z'], ['desc', 'Sort Z to A']] as const;
+const NEWEST = [['desc', 'Newest first'], ['asc', 'Oldest first']] as const;
+
+// The order here is the order in the table
+const ALL_COLUMNS: Column[] = [
+  { key: 'serial', label: 'ID', sort: 'serial_no', order: NEWEST },
+  { key: 'project', label: 'Project', sort: 'project', order: A_TO_Z },
+  { key: 'module', label: 'Module', sort: 'module', order: A_TO_Z },
+  { key: 'status', label: 'Status', sort: 'status', order: [['asc', 'Open first'], ['desc', 'Finished first']] },
+  { key: 'severity', label: 'Priority', sort: 'severity', order: [['desc', 'Highest first'], ['asc', 'Lowest first']] },
+  { key: 'owner', label: 'Assigned To', sort: 'owner', order: A_TO_Z },
+  { key: 'category', label: 'Category', sort: 'category', order: A_TO_Z },
+  { key: 'description', label: 'Summary', sort: 'subject', order: A_TO_Z },
+  { key: 'date', label: 'Date', sort: 'created_at', order: NEWEST },
+  { key: 'deadline', label: 'Deadline', sort: 'deadline_date', order: [['asc', 'Soonest first'], ['desc', 'Latest first']] },
+  { key: 'raised_by', label: 'Raised By', sort: 'raised_by', order: A_TO_Z },
 ];
 const STAFF_COLUMNS = ['owner', 'raised_by'];
-// Hidden until chosen under Columns, so that the status fits on a laptop screen
-const EXTRA_COLUMNS = { client: ['deadline'], staff: ['category', 'date', 'raised_by', 'deadline'] };
+// The others wait under Columns, so that the table fits on a laptop screen
+const EXTRA_COLUMNS = ['category', 'date', 'raised_by'];
+// Names under which the choices are kept in the preferences of the user
+const COLUMNS_PREFERENCE = 'tickets';
+const DENSITY_PREFERENCE = 'tickets_density';
 
 const CHART_COLORS = ['primary', 'high-dot', 'resolved-dot', 'urgent-dot', 'low-dot', 'text-subtle'].map((name) => `var(--${name})`);
 
-const SEVERITY_COLORS: Record<string, string> = { critical: 'var(--urgent-dot)', high: 'var(--high-dot)', medium: 'var(--primary)', low: 'var(--low-dot)' };
+const SEVERITY_COLORS: Record<string, string> = { critical: 'var(--urgent-dot)', high: 'var(--high-dot)', medium: 'var(--medium-dot)', low: 'var(--low-dot)' };
 
 const TOOLTIP_COLORS = {
   contentStyle: { backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-subtle)' },
@@ -71,6 +76,7 @@ const NO_FILTERS = {
   project_id: '',
   space_type: '',
   module_id: '',
+  category_id: '',
   severity: '',
   status_id: '',
   source: '',
@@ -80,6 +86,8 @@ const NO_FILTERS = {
   search: '',
   only_mine: '',
   assigned_to_me: '',
+  action_owner_id: '',
+  unassigned: '',
   is_closed: '',
   only_blocked: '',
   needs_review: '',
@@ -89,7 +97,6 @@ const NO_FILTERS = {
 const STAFF_CHECKS = [
   { key: 'only_blocked', label: 'Blocked' },
   { key: 'needs_review', label: 'Under review' },
-  { key: 'sla_breached', label: 'Past the time limit' },
 ] as const;
 
 export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
@@ -122,14 +129,12 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
   };
   const settled = useDebounced(filters);
   const [sortBy, setSortBy] = useState<string>('serial_no');
-  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+  const [sortDir, setSortDir] = useState<SortDir>('desc');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
-  const [showBoard, setShowBoard] = useState(false);
-
-  const [showCharts, setShowCharts] = useState(false);
-  const [showFilters, setShowFilters] = useState(false);
-  const [showColumnsMenu, setShowColumnsMenu] = useState(false);
+  const [view, setView] = useState<'table' | 'board' | 'charts'>('table');
+  const showBoard = view === 'board';
+  const showCharts = view === 'charts';
   const [showTimers, setShowTimers] = useState(false);
   const [showMeetingModal, setShowMeetingModal] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -149,12 +154,13 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
 
   const names = fieldNames(isClient);
   const columns = ALL_COLUMNS.filter((c) => !isClient || !STAFF_COLUMNS.includes(c.key)).map((c) =>
-    c.key === 'module' || c.key === 'severity' ? { ...c, label: names[c.key] } : c
+    c.key === 'module' ? { ...c, label: names.module } : c
   );
-  const [chosenCols, setChosenCols] = useState<string[]>(
-    user?.preferences?.column_filters?.feedback || columns.map((c) => c.key).filter((key) => !EXTRA_COLUMNS[isClient ? 'client' : 'staff'].includes(key))
-  );
-  const visibleCols = columns.map((c) => c.key).filter((key) => chosenCols.includes(key));
+  const preferences = user?.preferences?.column_filters;
+  const [chosenCols, setChosenCols] = useState<string[]>(preferences?.[COLUMNS_PREFERENCE] || columns.map((c) => c.key).filter((key) => !EXTRA_COLUMNS.includes(key)));
+  const [compact, setCompact] = useState(Boolean(preferences?.[DENSITY_PREFERENCE]?.includes('compact')));
+  const visible = columns.filter((c) => chosenCols.includes(c.key));
+  const [rowError, setRowError] = useState('');
 
   const bulkBarRef = useSlideReveal(selectedIds.length > 0);
   const headerRef = useStaggerEntrance('.fb-anim', []);
@@ -180,6 +186,13 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
   });
   const modules = modulesRes?.data || [];
 
+  const { data: categoriesRes } = useQuery({
+    queryKey: ['categories', projectId],
+    queryFn: () => apiFetch<{ data: Array<{ id: string; name: string }> }>(`/projects/${projectId}/categories`),
+    enabled: Boolean(projectId),
+  });
+  const categories = categoriesRes?.data || [];
+
   const { data: usersRes } = useQuery({
     queryKey: ['rbac-users', 'active'],
     queryFn: () => apiFetch<{ data: UserRow[] }>('/rbac/users'),
@@ -187,10 +200,10 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
   });
   // The same rule as on the server: everybody, or else yourself and the people who report to you
   const canAssignAnyone = hasPermission('ticket:triage') || hasPermission('ticket:assign');
-  const staffUsers = (usersRes?.data || []).filter(
+  const colleagues = (usersRes?.data || []).filter((u) => u.role.dashboard_archetype !== 'client');
+  const staffUsers = colleagues.filter(
     (u) =>
-      u.role.dashboard_archetype !== 'client' &&
-      (canAssignAnyone || u.id === user?.id || (hasPermission('ticket:assign_juniors') && u.reports_to_id === user?.id))
+      canAssignAnyone || u.id === user?.id || (hasPermission('ticket:assign_juniors') && u.reports_to_id === user?.id)
   );
   const canBulkStatus = hasPermission('ticket:triage') || hasPermission('ticket:update_dev_status');
 
@@ -239,29 +252,39 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
     enabled: showMeetingModal && Boolean(meetingProjectId),
   });
 
-  const toggleCol = async (key: string) => {
-    const next = visibleCols.includes(key) ? visibleCols.filter((c) => c !== key) : [...visibleCols, key];
-    setChosenCols(next);
-    await apiFetch('/auth/preferences', {
-      method: 'PATCH',
-      body: JSON.stringify({ column_filters: { feedback: next } }),
-    })
+  const savePreference = (key: string, value: string[]) =>
+    apiFetch('/auth/preferences', { method: 'PATCH', body: JSON.stringify({ column_filters: { [key]: value } }) })
       .then(refreshUser) // or the old choice comes back with the next visit of this page
       .catch(() => {});
+
+  const toggleCol = (key: string) => {
+    const next = chosenCols.includes(key) ? chosenCols.filter((c) => c !== key) : [...chosenCols, key];
+    setChosenCols(next);
+    void savePreference(COLUMNS_PREFERENCE, next);
   };
 
-  // The filters inside the panel, so that nobody forgets one while it is closed
+  const nameOf = (list: Array<{ id: string; name: string }>, id: string, other: string) => list.find((item) => item.id === id)?.name ?? other;
+  const chosenStatus = statuses.find((s) => s.id === filters.status_id);
+
+  // Every active filter except the search text and the project, which are always in view
   const chips = [
-    { key: 'module_id', label: modules.find((m) => m.id === filters.module_id)?.name ?? names.module },
-    { key: 'severity', label: `${names.severity}: ${labelOf('severities', filters.severity)}` },
-    { key: 'is_closed', label: filters.is_closed === 'true' ? 'Only closed' : 'Only open' },
-    { key: 'assigned_to_me', label: 'Assigned to me' },
     { key: 'space_type', label: labelOf('space_types', filters.space_type) },
+    { key: 'status_id', label: `Status: ${(chosenStatus && (isClient ? chosenStatus.client_label : statusLabel(chosenStatus, statuses))) ?? '...'}` },
+    { key: 'is_closed', label: filters.is_closed === 'true' ? 'Only closed' : 'Only open' },
+    ...STAFF_CHECKS,
+    { key: 'sla_breached', label: 'Past the time limit' },
+    { key: 'only_mine', label: 'Only mine' },
+    { key: 'assigned_to_me', label: 'Assigned to me' },
+    { key: 'action_owner_id', label: `Assigned to: ${nameOf(colleagues, filters.action_owner_id, '...')}` },
+    { key: 'unassigned', label: 'Unassigned' },
+    { key: 'severity', label: `${names.severity}: ${labelOf('severities', filters.severity)}` },
+    { key: 'module_id', label: `${names.module}: ${nameOf(modules, filters.module_id, '...')}` },
+    { key: 'category_id', label: `Category: ${nameOf(categories, filters.category_id, '...')}` },
     { key: 'source', label: `Source: ${labelOf('ticket_sources', filters.source)}` },
     { key: 'raised_by', label: `Raised by: ${filters.raised_by}` },
     { key: 'date_from', label: `From ${filters.date_from}` },
     { key: 'date_to', label: `To ${filters.date_to}` },
-  ].filter((c) => filters[c.key as keyof typeof filters]);
+  ].filter((c): c is { key: keyof typeof filters; label: string } => Boolean(filters[c.key as keyof typeof filters]));
 
   const isFiltered = Object.entries(filters).some(([key, value]) => value && !(lockedProjectId && key === 'project_id'));
 
@@ -271,48 +294,180 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
     setSortDir('desc');
   };
 
-  const toggleSort = (field: string) => {
-    if (sortBy === field) {
-      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
-    } else {
-      setSortBy(field);
-      setSortDir(field === 'serial_no' || field === 'created_at' || field === 'severity' ? 'desc' : 'asc');
-    }
-    setPage(1);
+  const views = [
+    { key: 'table' as const, label: 'List', icon: Table2 },
+    ...(isClient ? [] : [{ key: 'board' as const, label: 'Board', icon: Kanban }]),
+    ...(hasPermission('survey:view') ? [{ key: 'charts' as const, label: 'Charts', icon: BarChart3 }] : []),
+  ];
+
+  // Parts of the menus behind the column names
+  const pick = (key: keyof typeof filters, all: string, options: Array<{ value: string; label: string }>, close: () => void, more: Partial<typeof filters> = {}) => (
+    <div className="menu-options">
+      {[{ value: '', label: all }, ...options].map((o) => (
+        <MenuItem key={o.value} active={filters[key] === o.value} onClick={() => { changeFilters({ ...more, [key]: o.value }); close(); }}>{o.label}</MenuItem>
+      ))}
+    </div>
+  );
+  const check = (key: keyof typeof filters, label: string) => (
+    <label key={key} className="menu-check">
+      <input type="checkbox" checked={filters[key] === 'true'} onChange={(e) => changeFilters({ [key]: e.target.checked ? 'true' : '' })} /> {label}
+    </label>
+  );
+  const asOptions = (list: Array<{ id: string; name: string }>) => list.map((item) => ({ value: item.id, label: item.name }));
+  // A chosen project decides which statuses, modules and categories exist
+  const NEW_PROJECT = { module_id: '', category_id: '', status_id: '' };
+  const nameOfStatus = (s: WorkflowStatusItem) => (isClient ? s.client_label : statusLabel(s, statuses));
+  const inProject = (content: React.ReactNode) => (projectId ? content : <p className="menu-note">Choose a project first, then you can filter here.</p>);
+
+  const columnFilters: Record<string, (close: () => void) => React.ReactNode> = {
+    serial: () => check('only_mine', 'Only mine'),
+    project: (close) => (
+      <>
+        {!lockedProjectId && pick('project_id', 'All projects', projects.map((p) => ({ value: p.id, label: `${p.name} (${p.code})` })), close, NEW_PROJECT)}
+        {!isClient && !lockedProjectId && pick('space_type', 'External and internal', choices('space_types'), close)}
+      </>
+    ),
+    status: (close) => (
+      <>
+        {pick('status_id', 'All statuses', statuses.map((s) => ({ value: s.id, label: nameOfStatus(s) })), close)}
+        {pick('is_closed', 'Open and closed', [{ value: 'false', label: 'Only open' }, { value: 'true', label: 'Only closed' }], close)}
+        {!isClient && STAFF_CHECKS.map((c) => check(c.key, c.label))}
+      </>
+    ),
+    owner: (close) => (
+      <>
+        <MenuItem active={filters.assigned_to_me === 'true' && filters.is_closed === 'false'} onClick={() => { changeFilters({ assigned_to_me: 'true', is_closed: 'false', action_owner_id: '', unassigned: '' }); close(); }}>My active queue</MenuItem>
+        <MenuItem active={Boolean(filters.unassigned)} onClick={() => { changeFilters({ assigned_to_me: '', action_owner_id: '', unassigned: 'true' }); close(); }}>Unassigned</MenuItem>
+        {pick('action_owner_id', 'Everybody', colleagues.map((u) => ({ value: u.id, label: personLabel(u, u.role.name) })), close, { assigned_to_me: '', unassigned: '' })}
+      </>
+    ),
+    severity: (close) => pick('severity', `All ${names.severities}`, choices('severities'), close),
+    module: (close) => inProject(pick('module_id', `All ${names.module.toLowerCase()}s`, asOptions(modules), close)),
+    category: (close) => inProject(pick('category_id', 'All categories', asOptions(categories), close)),
+    raised_by: (close) => (
+      <>
+        <input type="text" aria-label="Raised by" placeholder="Name" value={filters.raised_by} onChange={(e) => changeFilters({ raised_by: e.target.value })} />
+        {pick('source', 'All sources', choices('ticket_sources'), close)}
+      </>
+    ),
+    date: () => (
+      <>
+        <label className="menu-date">From <input type="date" value={filters.date_from} onChange={(e) => changeFilters({ date_from: e.target.value })} /></label>
+        <label className="menu-date">To <input type="date" value={filters.date_to} onChange={(e) => changeFilters({ date_to: e.target.value })} /></label>
+      </>
+    ),
+    deadline: () => !isClient && check('sla_breached', 'Past the time limit'),
   };
 
-  const renderSortHeader = (label: string, field: string, minWidth?: string) => {
-    const active = sortBy === field;
+  // The same filters in one place, also for hidden columns and for the board
+  const select = (key: keyof typeof filters, label: string, all: string, options: Array<{ value: string; label: string }>) => (
+    <Field label={label}>
+      <select value={filters[key]} onChange={(e) => changeFilters({ [key]: e.target.value })}>
+        <option value="">{all}</option>
+        {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+      </select>
+    </Field>
+  );
+  const filterPanel = (
+    <div className="filter-panel">
+      {select('status_id', 'Status', 'All statuses', statuses.map((s) => ({ value: s.id, label: nameOfStatus(s) })))}
+      {select('severity', names.severity, `All ${names.severities}`, choices('severities'))}
+      <div>
+        {check('only_mine', 'Only mine')}
+        {!isClient && (
+          <>
+            <label className="menu-check" title="Open tickets assigned to you">
+              <input
+                type="checkbox"
+                checked={filters.assigned_to_me === 'true' && filters.is_closed === 'false'}
+                onChange={(e) => changeFilters(e.target.checked ? { assigned_to_me: 'true', is_closed: 'false', action_owner_id: '', unassigned: '' } : { assigned_to_me: '', is_closed: '' })}
+              /> My active queue
+            </label>
+            {STAFF_CHECKS.map((c) => check(c.key, c.label))}
+            {check('sla_breached', 'Past the time limit')}
+          </>
+        )}
+      </div>
+      <AdvancedOptions title="More filters">
+        {select('is_closed', 'Open or closed', 'Open and closed', [{ value: 'false', label: 'Only open' }, { value: 'true', label: 'Only closed' }])}
+        {projectId && select('module_id', names.module, `All ${names.module.toLowerCase()}s`, asOptions(modules))}
+        {projectId && select('category_id', 'Category', 'All categories', asOptions(categories))}
+        {!isClient && (
+          <>
+            {!lockedProjectId && select('space_type', 'Project visibility', 'External and internal', choices('space_types'))}
+            {select('source', 'Source', 'All sources', choices('ticket_sources'))}
+            <Field label="Raised by"><input type="text" value={filters.raised_by} onChange={(e) => changeFilters({ raised_by: e.target.value })} /></Field>
+          </>
+        )}
+        <Field label="From"><input type="date" value={filters.date_from} onChange={(e) => changeFilters({ date_from: e.target.value })} /></Field>
+        <Field label="To"><input type="date" value={filters.date_to} onChange={(e) => changeFilters({ date_to: e.target.value })} /></Field>
+      </AdvancedOptions>
+    </div>
+  );
+
+  const columnMenu = (column: Column) => {
+    const active = sortBy === column.sort;
+    const Arrow = sortDir === 'asc' ? ArrowUp : ArrowDown;
     return (
-      <th aria-sort={active ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'} style={{ whiteSpace: 'nowrap', minWidth }}>
-        <button
-          type="button"
-          onClick={() => toggleSort(field)}
-          title={`Sort by ${label} (${active && sortDir === 'asc' ? 'descending' : 'ascending'})`}
-          style={{ background: 'none', border: 'none', padding: 0, font: 'inherit', color: 'inherit', letterSpacing: 'inherit', textTransform: 'inherit', cursor: 'pointer' }}
-        >
-          <span
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '5px',
-              color: active ? 'var(--primary)' : 'inherit',
-            }}
-          >
-            <span>{label}</span>
-            {active ? (
-              sortDir === 'asc' ? (
-                <ArrowUp size={13} color="var(--primary)" />
-              ) : (
-                <ArrowDown size={13} color="var(--primary)" />
-              )
-            ) : (
-              <ArrowUpDown size={12} style={{ opacity: 0.45 }} />
-            )}
-          </span>
-        </button>
-      </th>
+      <Popover
+        key={column.key}
+        label={`Sort or filter by ${column.label}`}
+        className={`column-button${active ? ' active' : ''}`}
+        trigger={<>{column.label} {active && <Arrow size={12} />}<ChevronDown size={13} /></>}
+      >
+        {(close) => {
+          const filter = columnFilters[column.key]?.(close);
+          return (
+            <>
+              {column.order.map(([dir, label]) => (
+                <MenuItem key={dir} active={active && sortDir === dir} onClick={() => { setSortBy(column.sort); setSortDir(dir); setPage(1); close(); }}>{label}</MenuItem>
+              ))}
+              {filter && <div className="menu-filter">{filter}</div>}
+            </>
+          );
+        }}
+      </Popover>
     );
+  };
+
+  const shortened = (text: string) => <div className="one-line cell-short" title={text}>{text}</div>;
+
+  const cell = (t: TicketRow, key: string): React.ReactNode => {
+    switch (key) {
+      case 'serial':
+        return <span className="cell-line font-mono" title={isClient ? undefined : `No. ${t.serial_no}`}><strong style={{ color: 'var(--primary)' }}>{t.ticket_number}</strong><CopyNumber number={t.ticket_number} /></span>;
+      case 'status':
+        return (
+          <span className="cell-line">
+            {canBulkStatus ? <QuickEdit ticket={t} field="status" onError={setRowError} /> : <StatusBadge status={t.status} />}
+            {t.is_blocked && <span role="img" aria-label="Blocked" title={`Blocked: ${t.blocker_reason ?? ''}`} style={{ display: 'inline-flex', color: 'var(--urgent-text)' }}><ShieldAlert size={14} /></span>}
+            {t.reopened_by_client && <span role="img" aria-label="Reopened by client" title="Reopened by client" style={{ display: 'inline-flex', color: 'var(--high-text)' }}><RotateCcw size={14} /></span>}
+          </span>
+        );
+      case 'owner':
+        return canBulkEdit ? <QuickEdit ticket={t} field="owner" onError={setRowError} /> : t.action_owner?.name || 'Unassigned';
+      case 'severity':
+        return <span className={`badge badge-${t.severity}`}><span className="badge-dot" />{labelOf('severities', t.severity)}</span>;
+      case 'description':
+        return (
+          <span className="cell-line" title={t.subject}>
+            <span className="one-line" style={{ fontWeight: 600 }}>{t.subject}</span>
+            {t.attachments.length > 0 && <span title={`${t.attachments.length} attachment(s)`} style={{ display: 'inline-flex', alignItems: 'center', gap: '2px', fontSize: '11px', color: 'var(--text-subtle)' }}><Paperclip size={11} />{t.attachments.length}</span>}
+          </span>
+        );
+      case 'deadline':
+        return <span className="cell-line"><SlaBadge sla={t.sla} isClosed={t.status.is_closed} />{(t.deadline_date || !t.sla?.enabled) && <DeadlineBadge day={t.deadline_date} isClosed={t.status.is_closed} />}</span>;
+      case 'project':
+        return shortened(t.project.name);
+      case 'module':
+        return shortened(t.module?.name || names.noModule);
+      case 'category':
+        return shortened(t.category?.name || '—');
+      case 'raised_by':
+        return shortened(t.raised_by_name);
+      case 'date':
+        return new Date(t.created_at).toLocaleDateString();
+    }
   };
 
   const bulkNeedsRemarks = Boolean(statuses.find((s) => s.id === bulkStatusId)?.requires_remarks);
@@ -370,88 +525,81 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
   return (
     <div ref={headerRef} className={lockedProjectId ? undefined : 'page-canvas'}>
       {/* Header */}
-      <div className="fb-anim" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', marginBottom: '18px', flexWrap: 'wrap', gap: '12px' }}>
-        <div>
-          {!lockedProjectId && <h1 style={{ fontSize: '23px', fontWeight: 700 }}>
-            {isClient ? PAGE_NAMES.feedback : PAGE_NAMES.tickets}
-          </h1>}
-          <p style={{ fontSize: '13px', color: 'var(--text-subtle)' }}>
-            {isClient
-              ? 'Feedback and tickets shared with you in your projects, with their current status.'
-              : 'Find tickets and open one to see its details and progress.'}
-          </p>
+      <div className="fb-anim" style={{ display: 'flex', alignItems: 'center', gap: '10px 14px', flexWrap: 'wrap', marginBottom: '14px' }}>
+        {!lockedProjectId && <h1 style={{ fontSize: '23px', fontWeight: 700 }}>{isClient ? PAGE_NAMES.feedback : PAGE_NAMES.tickets}</h1>}
+        {views.length > 1 && (
+          <Tabs
+            value={view}
+            items={views}
+            onChange={(key) => {
+              setView(key);
+              if ((key === 'board') !== showBoard) {
+                setSelectedIds([]);
+                setPage(1);
+                setPageSize(key === 'board' ? 50 : 10);
+              }
+            }}
+          />
+        )}
+        {canUseNotes && (
+          <Popover label="Meeting notes and time limits" trigger={<><MoreHorizontal size={14} /> <span>More</span> <ChevronDown size={13} /></>}>
+            {(close) => (
+              <>
+                <MenuItem onClick={() => { close(); meeting.setError(''); setMnProjectId(projectId); setShowMeetingModal(true); }}><span className="cell-line"><Calendar size={14} /> Meeting Notes</span></MenuItem>
+                {hasPermission('project:configure') && (
+                  <MenuItem disabled={!project} onClick={() => { close(); setShowTimers(true); }}>
+                    <span className="cell-line"><Clock size={14} /> Time Limits (SLA){!project && ': choose a project first'}</span>
+                  </MenuItem>
+                )}
+              </>
+            )}
+          </Popover>
+        )}
+      </div>
+
+      <div className="fb-anim" style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '12px' }}>
+        <div style={{ position: 'relative', flex: '1 1 220px' }}>
+          <Search size={14} color="var(--text-subtle)" style={{ position: 'absolute', left: '10px', top: '10px' }} />
+          <input
+            id={TICKET_SEARCH_ID}
+            type="search"
+            aria-label="Search tickets"
+            title="Shortcut: / or Ctrl+K"
+            autoFocus={Boolean(linkState?.focusSearch)}
+            value={filters.search}
+            onChange={(e) => changeFilters({ search: e.target.value })}
+            placeholder={isClient ? 'Search tickets' : 'Search text, ticket # or person'}
+            style={{ width: '100%', height: '34px', paddingLeft: '32px', paddingRight: '10px', fontSize: '12.5px' }}
+          />
         </div>
-
-        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', position: 'relative' }}>
-          {hasPermission('survey:view') && (
-            <button type="button" onClick={() => setShowCharts((s) => !s)} className="btn-primary">
-              <BarChart3 size={14} />
-              <span>{showCharts ? 'Hide Charts' : 'Charts'}</span>
-            </button>
-          )}
-
-          {canUseNotes && (
-            <button type="button" onClick={() => { meeting.setError(''); setMnProjectId(projectId); setShowMeetingModal(true); }} className="btn-secondary">
-              <Calendar size={14} />
-              <span>Meeting Notes</span>
-            </button>
-          )}
-
-          {project && hasPermission('project:configure') && (
-            <button type="button" onClick={() => setShowTimers(true)} className="btn-secondary">
-              <Clock size={14} />
-              <span>Time Limits (SLA)</span>
-            </button>
-          )}
-
-          {!isClient && (
-            <button type="button" aria-pressed={showBoard} onClick={() => { setShowBoard(!showBoard); setShowColumnsMenu(false); setSelectedIds([]); setPage(1); setPageSize(showBoard ? 10 : 50); }} className="btn-secondary">
-              <Kanban size={14} />
-              <span>{showBoard ? 'Table' : 'Board'}</span>
-            </button>
-          )}
-
-          {!showBoard && <button
-            type="button"
-            onClick={() => setShowColumnsMenu((s) => !s)}
-            className="btn-secondary"
-          >
-            <Columns3 size={14} />
-            <span>Columns ({visibleCols.length}/{columns.length})</span>
-          </button>}
-
-          {showColumnsMenu && (
-            <div
-              className="ops-card"
-              style={{
-                position: 'absolute',
-                top: '42px',
-                right: 0,
-                zIndex: 60,
-                width: '230px',
-                padding: '12px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '6px',
-              }}
-            >
-              {columns.map((col) => (
-                <label key={col.key} style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={visibleCols.includes(col.key)}
-                    onChange={() => toggleCol(col.key)}
-                  />
-                  <span>{col.label}</span>
-                </label>
-              ))}
-            </div>
-          )}
-
-          {hasPermission('export:excel') && (
-            <DownloadButton path={`/tickets/export.xlsx?${queryString}`} fileName="opsdesk-tickets.xlsx" label="Export Excel" />
-          )}
-        </div>
+        {!lockedProjectId && (
+          <select aria-label="Project" value={projectId} onChange={(e) => changeFilters({ project_id: e.target.value, ...NEW_PROJECT })} style={{ flex: '0 1 210px', minWidth: '130px', height: '34px', padding: '0 8px', fontSize: '12.5px' }}>
+            <option value="">All projects</option>
+            {projects.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.code})</option>)}
+          </select>
+        )}
+        <Popover label="Filters" align="right" trigger={<><Filter size={14} /> <span>Filters{chips.length > 0 && ` (${chips.length})`}</span> <ChevronDown size={13} /></>}>
+          {() => filterPanel}
+        </Popover>
+        {!showBoard && (
+          <Popover label="Choose columns" align="right" trigger={<><Columns3 size={14} /> <span>Columns</span></>}>
+            {() => (
+              <>
+                {columns.map((col) => (
+                  <label key={col.key} className="menu-check">
+                    <input type="checkbox" checked={chosenCols.includes(col.key)} onChange={() => toggleCol(col.key)} /> {col.label}
+                  </label>
+                ))}
+                <div className="menu-filter">
+                  <label className="menu-check">
+                    <input type="checkbox" checked={compact} onChange={(e) => { setCompact(e.target.checked); void savePreference(DENSITY_PREFERENCE, e.target.checked ? ['compact'] : []); }} /> Compact rows
+                  </label>
+                </div>
+              </>
+            )}
+          </Popover>
+        )}
+        {hasPermission('export:excel') && <DownloadButton path={`/tickets/export.xlsx?${queryString}`} fileName="opsdesk-tickets.xlsx" label="Export Excel" />}
       </div>
 
       {!isClient && <SlaAlerts projectId={projectId} onSelectTicket={onSelectTicket} />}
@@ -509,140 +657,23 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
         </div>
       )}
 
-      {/* Filter Bar */}
-      <div className="ops-card fb-anim" style={{ marginBottom: '16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-        <div style={{ display: 'grid', gridTemplateColumns: `minmax(0, 1.6fr) ${lockedProjectId ? '' : 'minmax(0, 1fr) '}minmax(0, 1fr) auto`, gap: '10px' }}>
-          <div style={{ position: 'relative' }}>
-            <Search size={14} color="var(--text-subtle)" style={{ position: 'absolute', left: '10px', top: '10px' }} />
-            <input
-              id={TICKET_SEARCH_ID}
-              type="search"
-              aria-label="Search tickets"
-              title="Shortcut: / or Ctrl+K"
-              autoFocus={Boolean(linkState?.focusSearch)}
-              value={filters.search}
-              onChange={(e) => changeFilters({ search: e.target.value })}
-              placeholder={isClient ? 'Search feedback' : 'Search text, ticket # or person'}
-              style={{ width: '100%', height: '34px', paddingLeft: '32px', paddingRight: '10px', fontSize: '12.5px' }}
-            />
-          </div>
-
-          {!lockedProjectId && <select aria-label="Project" value={projectId} onChange={(e) => changeFilters({ project_id: e.target.value, module_id: '', status_id: '' })} style={{ height: '34px', padding: '0 8px', fontSize: '12.5px' }}>
-            <option value="">All projects</option>
-            {projects.map((p) => (
-              <option key={p.id} value={p.id}>{p.name} ({p.code}){p.space_type ? ` · ${labelOf('space_types', p.space_type)}` : ''}</option>
-            ))}
-          </select>}
-
-          <select aria-label="Status" value={filters.status_id} onChange={(e) => changeFilters({ status_id: e.target.value })} style={{ height: '34px', padding: '0 8px', fontSize: '12.5px' }}>
-            <option value="">All statuses</option>
-            {statuses.map((s) => (
-              <option key={s.id} value={s.id}>{isClient ? s.client_label : statusLabel(s, statuses)}</option>
-            ))}
-          </select>
-
-          <button type="button" className="btn-secondary" aria-expanded={showFilters} onClick={() => setShowFilters((v) => !v)} style={{ height: '34px' }}>
-            <Filter size={13} /> Filters{chips.length > 0 && ` (${chips.length})`}
-          </button>
-        </div>
-
-        {showFilters && (
-        <div role="group" aria-label="More filters" style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', fontSize: '12px', padding: '12px', borderRadius: '8px', backgroundColor: 'var(--bg-card-subtle)' }}>
-          <select aria-label={names.module} value={filters.module_id} onChange={(e) => changeFilters({ module_id: e.target.value })} disabled={!projectId} style={{ height: '34px', padding: '0 8px', fontSize: '12.5px' }}>
-            <option value="">{projectId ? `All ${names.module.toLowerCase()}s` : 'Choose a project first'}</option>
-            {modules.map((m) => (
-              <option key={m.id} value={m.id}>{m.name}</option>
-            ))}
-          </select>
-          <select aria-label={names.severity} value={filters.severity} onChange={(e) => changeFilters({ severity: e.target.value })} style={{ height: '34px', padding: '0 8px', fontSize: '12.5px' }}>
-            <option value="">All {names.severities}</option>
-            {choices('severities').map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
-          </select>
-          <select aria-label="Open or closed" value={filters.is_closed} onChange={(e) => changeFilters({ is_closed: e.target.value })} style={{ height: '32px', padding: '0 8px' }}>
-            <option value="">Open and closed</option>
-            <option value="false">Only open</option>
-            <option value="true">Only closed</option>
-          </select>
-          {!isClient && (
-            <>
-              {!lockedProjectId && <select aria-label="Project visibility" value={filters.space_type} onChange={(e) => changeFilters({ space_type: e.target.value })} style={{ height: '32px', padding: '0 8px' }}>
-                <option value="">Client-facing and internal</option>
-                {choices('space_types').map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
-              </select>}
-              <select aria-label="Source" value={filters.source} onChange={(e) => changeFilters({ source: e.target.value })} style={{ height: '32px', padding: '0 8px' }}>
-                <option value="">All sources</option>
-                {choices('ticket_sources').map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
-              </select>
-              <input
-                type="text"
-                aria-label="Raised by"
-                value={filters.raised_by}
-                onChange={(e) => changeFilters({ raised_by: e.target.value })}
-                placeholder="Raised by..."
-                style={{ height: '32px', padding: '0 10px', width: '140px' }}
-              />
-            </>
-          )}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-            <span style={{ color: 'var(--text-subtle)' }}>From</span>
-            <input type="date" aria-label="From" value={filters.date_from} onChange={(e) => changeFilters({ date_from: e.target.value })} style={{ height: '32px', padding: '0 8px' }} />
-            <span style={{ color: 'var(--text-subtle)' }}>To</span>
-            <input type="date" aria-label="To" value={filters.date_to} onChange={(e) => changeFilters({ date_to: e.target.value })} style={{ height: '32px', padding: '0 8px' }} />
-          </div>
-        </div>
-        )}
-
-        {chips.length > 0 && (
-          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-            {chips.map((c) => (
-              <button key={c.key} type="button" className="btn-secondary" title="Remove this filter" aria-label={`Remove filter ${c.label}`} onClick={() => changeFilters({ [c.key]: '' })} style={{ padding: '2px 9px', fontSize: '11.5px', borderRadius: '999px' }}>
-                {c.label} <X size={11} />
-              </button>
-            ))}
-          </div>
-        )}
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', fontSize: '12px' }}>
-
-          <label style={{ display: 'flex', alignItems: 'center', gap: '5px', cursor: 'pointer' }}>
-            <input type="checkbox" checked={Boolean(filters.only_mine)} onChange={(e) => changeFilters({ only_mine: e.target.checked ? 'true' : '' })} />
-            <span>Only mine</span>
-          </label>
-          {!isClient && (
-            <label style={{ display: 'flex', alignItems: 'center', gap: '5px', cursor: 'pointer' }} title="Open tickets assigned to you">
-              <input
-                type="checkbox"
-                checked={filters.assigned_to_me === 'true' && filters.is_closed === 'false'}
-                onChange={(e) => changeFilters(e.target.checked ? { assigned_to_me: 'true', is_closed: 'false' } : { assigned_to_me: '', is_closed: '' })}
-              />
-              <span>My active queue</span>
-            </label>
-          )}
-          {!isClient && STAFF_CHECKS.map(({ key, label }) => (
-            <label key={key} style={{ display: 'flex', alignItems: 'center', gap: '5px', cursor: 'pointer' }}>
-              <input type="checkbox" checked={Boolean(filters[key])} onChange={(e) => changeFilters({ [key]: e.target.checked ? 'true' : '' })} />
-              <span>{label}</span>
-            </label>
+      {chips.length > 0 && (
+        <div role="group" aria-label="Active filters" style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '12px' }}>
+          {chips.map((c) => (
+            <button key={c.key} type="button" className="btn-secondary" title="Remove this filter" aria-label={`Remove filter ${c.label}`} onClick={() => changeFilters({ [c.key]: '' })} style={{ padding: '3px 10px', fontSize: '11.5px', borderRadius: '999px' }}>
+              {c.label} <X size={11} />
+            </button>
           ))}
-
-          <button type="button" onClick={clearFilters} className="btn-secondary" style={{ padding: '4px 10px', fontSize: '12px' }}>
-            <Filter size={12} /> Clear filters
-          </button>
-
-          <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--text-subtle)' }}>
-            <select aria-label="Rows per page" value={pageSize} onChange={(e) => { setPageSize(Number(e.target.value)); setPage(1); }} style={{ height: '30px', padding: '0 6px' }}>
-              {[5, 10, 25, 50].map((n) => <option key={n} value={n}>{n} rows</option>)}
-            </select>
-            <Pager page={page} pages={totalPages} total={total} onPage={setPage} />
-          </div>
+          <button type="button" className="menu-item" onClick={clearFilters} style={{ width: 'auto', fontSize: '11.5px' }}>Clear all</button>
         </div>
-      </div>
+      )}
+      {rowError && <div style={{ marginBottom: '12px' }}><FormError message={rowError} /></div>}
 
       {showBoard && <TicketBoard tickets={tickets} statuses={statuses} canMove={canBulkStatus} onSelectTicket={onSelectTicket} />}
 
       {/* Table */}
-      <div className="ops-card fb-anim" style={{ display: showBoard ? 'none' : undefined, padding: 0, overflowX: 'auto' }}>
-        <table className="ops-table">
+      <div className="ops-card fb-anim ticket-table" style={{ display: showBoard ? 'none' : undefined }}>
+        <table className={`ops-table${compact ? ' compact' : ''}`}>
           <thead>
             <tr>
               {canSelect && (
@@ -659,22 +690,20 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
                   />
                 </th>
               )}
-              {visibleCols.includes('serial') && renderSortHeader('ID', 'serial_no')}
-              {visibleCols.includes('project') && renderSortHeader('Project', 'project')}
-              {visibleCols.includes('module') && renderSortHeader(names.module, 'module')}
-              {visibleCols.includes('category') && renderSortHeader('Category', 'category')}
-              {visibleCols.includes('date') && renderSortHeader('Date', 'created_at')}
-              {visibleCols.includes('severity') && renderSortHeader(names.severity, 'severity')}
-              {visibleCols.includes('raised_by') && renderSortHeader('Raised By', 'raised_by')}
-              {visibleCols.includes('description') && renderSortHeader('Description', 'subject', '280px')}
-              {visibleCols.includes('status') && renderSortHeader('Status', 'status')}
-              {visibleCols.includes('deadline') && renderSortHeader('Deadline', 'deadline_date')}
-              {visibleCols.includes('owner') && <th>Action Owner & Emails</th>}
+              {visible.map((c) => (
+                <th key={c.key} data-column={c.key} aria-sort={sortBy === c.sort ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined}>{columnMenu(c)}</th>
+              ))}
             </tr>
           </thead>
           <tbody>
-            {tickets.length === 0 ? (
-              <TableNote colSpan={visibleCols.length + (canSelect ? 1 : 0)} query={ticketsQuery} isEmpty empty={isFiltered ? (
+            {ticketsQuery.isLoading ? (
+              Array.from({ length: 6 }, (_, row) => (
+                <tr key={row} aria-hidden={row > 0}>
+                  <td colSpan={visible.length + (canSelect ? 1 : 0)}><div className="skeleton" role={row ? undefined : 'status'} aria-label="Loading tickets" /></td>
+                </tr>
+              ))
+            ) : tickets.length === 0 ? (
+              <TableNote colSpan={visible.length + (canSelect ? 1 : 0)} query={ticketsQuery} isEmpty empty={isFiltered ? (
                 <>
                   No matching tickets found.{' '}
                   <button type="button" onClick={clearFilters} className="btn-secondary" style={{ marginLeft: '8px', padding: '4px 10px', fontSize: '12px' }}>Show all</button>
@@ -695,71 +724,19 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
                       />
                     </td>
                   )}
-                  {visibleCols.includes('serial') && (
-                    <td>
-                      {!isClient && <div className="font-mono" style={{ fontWeight: 700, color: 'var(--primary)' }}>{t.serial_no}</div>}
-                      <div className="font-mono" style={{ fontSize: '11px', color: 'var(--text-subtle)' }}>{t.ticket_number}</div>
-                    </td>
-                  )}
-                  {visibleCols.includes('project') && (
-                    <td>
-                      <div style={{ fontWeight: 600 }}>{t.project.name}</div>
-                      {!isClient && <div style={{ fontSize: '11px', color: 'var(--text-subtle)', textTransform: 'uppercase' }}>{labelOf('space_types', t.project.space_type ?? '')}</div>}
-                    </td>
-                  )}
-                  {visibleCols.includes('module') && <td>{t.module?.name || names.noModule}</td>}
-                  {visibleCols.includes('category') && <td>{t.category?.name || '—'}</td>}
-                  {visibleCols.includes('date') && (
-                    <td style={{ fontSize: '12px', color: 'var(--text-subtle)', whiteSpace: 'nowrap' }}>
-                      {new Date(t.created_at).toLocaleDateString()}
-                    </td>
-                  )}
-                  {visibleCols.includes('severity') && (
-                    <td><span className={`badge badge-${t.severity}`}><span className="badge-dot" />{labelOf('severities', t.severity)}</span></td>
-                  )}
-                  {visibleCols.includes('raised_by') && <td>{t.raised_by_name}</td>}
-                  {visibleCols.includes('description') && (
-                    <td>
-                      <div style={{ fontWeight: 600, marginBottom: '2px' }}>{t.subject}</div>
-                      <div style={{ fontSize: '12px', color: 'var(--text-muted)', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
-                        {t.original_description}
-                      </div>
-                      {t.attachments.length > 0 && (
-                        <div style={{ fontSize: '11px', color: 'var(--primary)', marginTop: '4px' }}>
-                          {t.attachments.length} attachment(s)
-                        </div>
-                      )}
-                    </td>
-                  )}
-                  {visibleCols.includes('status') && (
-                    <td>
-                      <StatusBadge status={t.status} />
-                      {t.is_blocked && !isClient && <div style={{ fontSize: '10.5px', color: 'var(--urgent-text)', marginTop: '3px', fontWeight: 600 }}>BLOCKED</div>}
-                      {t.reopened_by_client && <div style={{ fontSize: '10.5px', color: 'var(--high-text)', marginTop: '3px', fontWeight: 600 }}>Reopened by client</div>}
-                      <div style={{ marginTop: '3px' }}><SlaBadge sla={t.sla} isClosed={t.status.is_closed} /></div>
-                    </td>
-                  )}
-                  {visibleCols.includes('deadline') && (
-                    <td style={{ fontSize: '12px', whiteSpace: 'nowrap' }}>{dayLabel(t.deadline_date)}</td>
-                  )}
-                  {visibleCols.includes('owner') && (
-                    <td>
-                      <div style={{ fontWeight: 600 }}>{t.action_owner?.name || 'Unassigned'}</div>
-                      {t.routing_preview && (
-                        <div style={{ fontSize: '10.5px', color: 'var(--text-subtle)', marginTop: '2px' }}>
-                          <div>To: {t.routing_preview.to_emails.join(', ')}</div>
-                          {t.routing_preview.cc_emails.length > 0 && (
-                            <div>CC: {t.routing_preview.cc_emails.slice(0, 2).join(', ')}{t.routing_preview.cc_emails.length > 2 ? '…' : ''}</div>
-                          )}
-                        </div>
-                      )}
-                    </td>
-                  )}
+                  {visible.map((c) => <td key={c.key} data-column={c.key}>{cell(t, c.key)}</td>)}
                 </tr>
               ))
             )}
           </tbody>
         </table>
+      </div>
+
+      <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginTop: '12px' }}>
+        <select aria-label="Rows per page" value={pageSize} onChange={(e) => { setPageSize(Number(e.target.value)); setPage(1); }} style={{ height: '30px', padding: '0 6px', fontSize: '12px' }}>
+          {[5, 10, 25, 50].map((n) => <option key={n} value={n}>{n} rows</option>)}
+        </select>
+        <Pager page={page} pages={totalPages} total={total} onPage={setPage} />
       </div>
 
       {/* Sticky Bulk Action Bar (GSAP Slide Reveal) */}

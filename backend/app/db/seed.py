@@ -112,11 +112,11 @@ ROLE_PRESETS: List[dict] = [
 ]
 
 DEFAULT_STATUSES: List[dict] = [
-    {"name": "Open", "tone": "warning", "client_label": "Open", "is_closed": False, "is_aging": True, "requires_deadline": False, "requires_remarks": False, "sort_order": 1},
-    {"name": "In Progress", "tone": "info", "client_label": "In Progress", "is_closed": False, "is_aging": True, "requires_deadline": False, "requires_remarks": False, "sort_order": 2},
+    {"name": "Open", "tone": "danger", "client_label": "Open", "is_closed": False, "is_aging": True, "requires_deadline": False, "requires_remarks": False, "sort_order": 1},
+    {"name": "In Progress", "tone": "warning", "client_label": "In Progress", "is_closed": False, "is_aging": True, "requires_deadline": False, "requires_remarks": False, "sort_order": 2},
     {"name": "Clarification Raised", "tone": "warning", "client_label": "Needs Clarification", "is_closed": False, "is_aging": False, "requires_deadline": False, "requires_remarks": True, "sort_order": 3},
-    {"name": "Fixing in Progress", "tone": "info", "client_label": "In Progress", "is_closed": False, "is_aging": True, "requires_deadline": True, "requires_remarks": False, "sort_order": 4},
-    {"name": "Testing in progress", "tone": "info", "client_label": "In Testing", "is_closed": False, "is_aging": True, "requires_deadline": False, "requires_remarks": False, "sort_order": 5},
+    {"name": "Fixing in Progress", "tone": "warning", "client_label": "In Progress", "is_closed": False, "is_aging": True, "requires_deadline": True, "requires_remarks": False, "sort_order": 4},
+    {"name": "Testing in progress", "tone": "warning", "client_label": "In Testing", "is_closed": False, "is_aging": True, "requires_deadline": False, "requires_remarks": False, "sort_order": 5},
     {"name": "Released", "tone": "success", "client_label": "Released", "is_closed": True, "is_aging": False, "requires_deadline": False, "requires_remarks": True, "auto_close_hours": 72, "auto_target_status_name": "Closed", "sort_order": 6},
     {"name": "Closed", "tone": "success", "client_label": "Closed", "is_closed": True, "is_aging": False, "requires_deadline": False, "requires_remarks": False, "sort_order": 7},
     {"name": "Not in Scope", "tone": "neutral", "client_label": "Not in Scope", "is_closed": True, "is_aging": False, "requires_deadline": False, "requires_remarks": True, "sort_order": 8},

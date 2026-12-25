@@ -23,6 +23,7 @@ os.environ["EMAIL_PROVIDER"] = "mock"
 os.environ["CLAMAV_POLICY"] = "optional"
 os.environ["CLAMAV_HOST"] = "127.0.0.1"
 os.environ["CLAMAV_PORT"] = "1"  # nothing listens here
+os.environ["INBOUND_UNKNOWN_SENDERS"] = "accept"  # the review has its own tests
 os.environ["VAULT_STORAGE_DIR"] = tempfile.mkdtemp(prefix="opsdesk-vault-")
 os.environ.setdefault("RATE_LIMIT_ENABLED", "false")
 

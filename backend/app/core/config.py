@@ -93,6 +93,11 @@ class Settings(BaseSettings):
     WEBHOOK_TOLERANCE_SECONDS: int = Field(300, ge=30)
     # Project code receiving mail that matches no mailbox. Empty = reject unmatched mail.
     INBOUND_DEFAULT_PROJECT_CODE: str = ""
+    # Emails from people without an account: "review" keeps them until somebody accepts them, "accept" files them
+    INBOUND_UNKNOWN_SENDERS: Literal["review", "accept"] = "review"
+    INBOUND_APPROVED_DOMAINS: List[str] = []  # everybody at these domains counts as known
+    INBOUND_MAX_EMAILS_PER_SENDER_PER_HOUR: int = Field(30, ge=0)  # 0 = no limit
+    INBOUND_MAX_FILES_PER_EMAIL: int = Field(10, ge=0, le=100)
 
     # First Super Admin. Either create it at startup from BOOTSTRAP_ADMIN_*, or claim it in the
     # browser. In production the browser route additionally requires SETUP_TOKEN.

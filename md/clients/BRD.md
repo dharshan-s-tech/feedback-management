@@ -58,4 +58,4 @@ Organizations managing simultaneous **external client deliveries** and **interna
 2. **Client Space Restriction**: Client-archetype accounts can only belong to `external` projects and must not see internal/external space labels.
 3. **Seniority/Hierarchy Guardrail**: A user cannot create or modify a user/role whose `hierarchy_rank` is greater than or equal to their own (except `super_admin`).
 4. **Manual Ownership & Deadlines**: Tickets transition cleanly under explicit human edits, with optional ARQ background auto-close exclusively for statuses explicitly configured with `auto_close_hours` (e.g., `Released -> Closed @ 72h`).
-5. **Visual Brand Identity**: Consistent Warm Brown & Beige theme (`#F5EFE6` canvas, `#2C1E16` sidebar, `#8B5A2B` primary) with Espresso Dark mode support.
+5. **Visual Brand Identity**: Consistent Slate & Cobalt theme (`#F8FAFC` canvas, `#0F172A` sidebar, `#2563EB` primary) with dark mode support.

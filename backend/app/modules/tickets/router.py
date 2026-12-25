@@ -166,6 +166,8 @@ class TicketFilters:
     is_closed: Optional[bool] = Query(None)
     needs_review: bool = Query(False)
     assigned_to_me: bool = Query(False)
+    action_owner_id: Optional[uuid.UUID] = Query(None)
+    unassigned: bool = Query(False)
     sla_breached: bool = Query(False)
 
 
@@ -173,11 +175,13 @@ class TicketFilters:
 class TicketSorting:
     sort_by: str = Query(
         "serial_no",
-        pattern="^(serial_no|project|module|category|created_at|severity|raised_by|subject|status|deadline_date)$",
+        pattern="^(serial_no|project|module|category|created_at|severity|raised_by|subject|status|deadline_date|owner)$",
     )
     sort_dir: str = Query("desc", pattern="^(asc|desc)$")
 
-    def clauses(self) -> List[Any]:
+    def clauses(self, is_client: bool) -> List[Any]:
+        if is_client and self.sort_by == "owner":
+            self.sort_by = "serial_no"
         severity_rank = case(
             *((Ticket.severity == key, rank) for rank, key in enumerate(reversed(SEVERITIES), start=1)), else_=0
         )
@@ -192,6 +196,7 @@ class TicketSorting:
             "subject": Ticket.subject,
             "status": WorkflowStatus.sort_order,
             "deadline_date": Ticket.deadline_date,
+            "owner": User.name,
         }[self.sort_by]
         primary = asc(column) if self.sort_dir == "asc" else desc(column)
         return [primary.nullslast()] + ([] if self.sort_by == "serial_no" else [desc(Ticket.serial_no)])
@@ -242,6 +247,11 @@ async def _build_filtered_ticket_stmt(db: AsyncSession, user: User, filters: Tic
         stmt = stmt.where(or_(Ticket.action_owner_id == user.id, Ticket.raised_by_id == user.id))
     if filters.assigned_to_me:
         stmt = stmt.where(Ticket.action_owner_id == user.id)
+    if role.dashboard_archetype != "client":  # clients do not learn who works on a ticket
+        if filters.action_owner_id:
+            stmt = stmt.where(Ticket.action_owner_id == filters.action_owner_id)
+        if filters.unassigned:
+            stmt = stmt.where(Ticket.action_owner_id.is_(None))
     if filters.only_blocked and role.dashboard_archetype != "client":
         stmt = stmt.where(Ticket.is_blocked.is_(True))
     if filters.is_closed is not None:
@@ -363,7 +373,7 @@ async def list_tickets(
 
     rows = (
         await db.execute(
-            stmt.order_by(*sorting.clauses()).offset((page - 1) * page_size).limit(page_size)
+            stmt.order_by(*sorting.clauses(role.dashboard_archetype == "client")).offset((page - 1) * page_size).limit(page_size)
         )
     ).all()
 
@@ -392,6 +402,7 @@ async def list_tickets(
                 "mime_type": a.mime_type,
                 "size_bytes": a.size_bytes,
                 "scan_verdict": a.scan_verdict,
+                "link_url": a.link_url,
                 "is_resolution_proof": a.is_resolution_proof,
             })
 
@@ -482,7 +493,7 @@ async def export_tickets_excel(
     stmt, role = await _build_filtered_ticket_stmt(db, user, filters)
     _, perms = await get_effective_role_and_permissions(db, user, filters.project_id)
     assert_any_permission(user, perms, "export:excel")
-    rows = (await db.execute(stmt.order_by(*sorting.clauses()).limit(settings.MAX_EXPORT_ROWS))).all()
+    rows = (await db.execute(stmt.order_by(*sorting.clauses(role.dashboard_archetype == "client")).limit(settings.MAX_EXPORT_ROWS))).all()
     is_client = role.dashboard_archetype == "client"
 
     headers = [
@@ -523,7 +534,7 @@ async def export_tickets_excel(
 
     def build_workbook() -> bytes:
         wb = openpyxl.Workbook(write_only=True)
-        sheet = wb.create_sheet("Feedback Export")
+        sheet = wb.create_sheet("Ticket Export")
         for line in table:
             sheet.append(line)
         buf = io.BytesIO()
@@ -534,7 +545,7 @@ async def export_tickets_excel(
     return Response(
         content=content,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": "attachment; filename=opsdesk_feedback_export.xlsx"},
+        headers={"Content-Disposition": "attachment; filename=opsdesk_ticket_export.xlsx"},
     )
 
 
@@ -659,7 +670,7 @@ async def create_ticket(
         db,
         ticket=ticket,
         event_type="new_feedback",
-        headline="New Feedback / Ticket Registered",
+        headline="New Ticket Registered",
         intro=f"{user.name} raised #{ticket.ticket_number} in {proj.name}: {ticket.subject}",
         extra_to=[user.email] if is_client else None,
     )
@@ -884,6 +895,7 @@ async def get_ticket_detail(
                 "mime_type": a.mime_type,
                 "size_bytes": a.size_bytes,
                 "scan_verdict": a.scan_verdict,
+                "link_url": a.link_url,
                 "is_resolution_proof": a.is_resolution_proof,
             }
             for a in atts

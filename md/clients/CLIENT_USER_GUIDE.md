@@ -16,20 +16,23 @@ Welcome to **Opsdesk** (powered by IITM Pravartak). This guide explains how clie
 ## 2. Dashboard & Raising Feedback (`/client`)
 
 - Your **Dashboard** displays all products/projects assigned to you, open vs. resolved counts, and your 10 most recent observations.
-- Click **+ Send Feedback** (top right) or **+ Send Feedback** on a project card:
+- Click **+ New Ticket** (top right) or **+ New Ticket** on a project card:
   1. Select your **Project**.
   2. Pick the relevant **Module** and **Category** (custom tailored to your project).
-  3. Choose **Severity** (`low`, `medium`, `high`, `critical`).
+  3. Choose **Priority** (`low`, `medium`, `high`, `critical`).
   4. Enter a clear **Subject** and **Description** (plus optional screenshots or documents up to `50 MB`).
+     - **Attach Files or Links** (paperclip): add images, PDFs and other files, or paste a link, for example from OneDrive. Make sure that the support team may open the link.
+     - **Voice to Text**: speak, and the browser writes the description. This works in Chrome, Edge and Safari; Chrome sends the sound to Google for it.
   5. Submit — Opsdesk assigns a ticket number and sends email notifications to the module's Business Support & engineering contacts.
 
 ---
 
-## 3. Tracking & Exporting Observations (**My Feedback** `/feedback`)
+## 3. Tracking & Exporting Tickets (**My Tickets** `/feedback`)
 
 - **Search & Filter**: Narrow observations by keyword, project, module, severity, status, date range, or **Only mine**.
-- **Sort Any Column**: Click any column header (`ID / Sl No`, `Project`, `Module`, `Category`, `Date`, `Severity`, `Observation / Description`, `Status`) to toggle ascending/descending order.
-- **Customize Columns**: Use **Column filter** to show or hide columns; your choices save automatically to your profile.
+- **Sort or Filter**: Click a column name (for example **Status** or **Priority**) and choose. Active filters show above the table; click one to remove it.
+- **Customize Columns**: Use **Columns** to show or hide columns, or to choose compact rows. Your choices are saved.
+- **Copy a Ticket Number**: Click the copy icon next to it.
 - **View Details & Reply**: Click any row to open its detail panel, view **Client Status Notes** from Business Support, download attachments, or post public clarification replies.
 - **Export Excel**: Click **Export Excel** to download a clean `.xlsx` workbook matching your active filters.
 
@@ -48,7 +51,7 @@ Internal engineering stages are mapped into clear client-friendly statuses:
 
 Click your name card at the bottom-left of the sidebar to open **Profile**:
 - Update your **Full Name**, **Phone / Contact Handle**, **Timezone**, and **Availability** (`Available`, `On Break`, `Offline`, `On Leave`).
-- Switch between **Warm Beige (Light)** and **Espresso Dark** mode under **Security & Preferences**.
+- Switch between **Light Mode** and **Dark Mode** with the sun/moon button in the top bar, or under **Security & Preferences**.
 - Update your password anytime under **Security & Preferences**.
 
 ## 5. News and Closed Tickets

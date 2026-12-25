@@ -234,7 +234,7 @@ export const ProjectSetup: React.FC<ProjectSetupProps> = ({ project, tab }) => {
                 <div key={m.id} style={row}>
                   <span style={{ opacity: m.status === 'archived' ? 0.5 : 1 }}>
                     <strong>{m.name}</strong>
-                    <span className="badge badge-medium" style={{ marginLeft: '6px', fontSize: '10px' }}>{labelOf('taxonomy_visibilities', m.visibility)}</span>
+                    <span className="badge badge-normal" style={{ marginLeft: '6px', fontSize: '10px' }}>{labelOf('taxonomy_visibilities', m.visibility)}</span>
                   </span>
                   {taxonomyActions('modules', m)}
                 </div>
@@ -254,7 +254,7 @@ export const ProjectSetup: React.FC<ProjectSetupProps> = ({ project, tab }) => {
                     <strong>{c.name}</strong>
                     <span className={`badge badge-${c.default_severity}`} style={{ marginLeft: '6px', fontSize: '10px' }}>{labelOf('severities', c.default_severity)}</span>
                     {c.visibility === 'internal_only' && (
-                      <span className="badge badge-medium" style={{ marginLeft: '6px', fontSize: '10px' }}>{labelOf('taxonomy_visibilities', c.visibility)}</span>
+                      <span className="badge badge-normal" style={{ marginLeft: '6px', fontSize: '10px' }}>{labelOf('taxonomy_visibilities', c.visibility)}</span>
                     )}
                   </span>
                   {taxonomyActions('categories', c)}
@@ -314,7 +314,7 @@ export const ProjectSetup: React.FC<ProjectSetupProps> = ({ project, tab }) => {
                 <div key={t.id} style={row}>
                   <div>
                     <strong>{t.name}</strong>
-                    <span className="badge badge-medium" style={{ marginLeft: '6px', fontSize: '10px' }}>{labelOf('team_types', t.team_type)}</span>
+                    <span className="badge badge-normal" style={{ marginLeft: '6px', fontSize: '10px' }}>{labelOf('team_types', t.team_type)}</span>
                     <div style={{ color: 'var(--text-subtle)', fontSize: '11.5px' }}>
                       {teamMembers.filter((m) => m.team_id === t.id).map((m) => m.name).join(', ') || 'No members'}
                     </div>

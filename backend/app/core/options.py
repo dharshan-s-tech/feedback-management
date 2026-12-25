@@ -38,20 +38,20 @@ TICKET_SOURCES: Choices = {
     "admin_portal": "Admin",
     "email": "Email",
 }
-SPACE_TYPES: Choices = {"external": "Client-Facing", "internal": "Internal Team Only"}
+SPACE_TYPES: Choices = {"external": "External Projects", "internal": "Internal Projects"}
 SEVERITIES: Choices = {"critical": "Critical", "high": "High", "medium": "Medium", "low": "Low"}  # highest first
 TAXONOMY_VISIBILITIES: Choices = {"all": "Clients and staff", "internal_only": "Staff only"}
 COMMENT_VISIBILITIES: Choices = {
-    "client_public": "Visible to client",
+    "client_public": "Client",
     "bs_internal": "Support team only (private)",
     "dev_internal": "All staff (private)",
 }
 STATUS_TONES: Choices = {
-    "info": "Brown (in progress)",
-    "neutral": "Beige (neutral)",
-    "warning": "Orange (needs attention)",
-    "danger": "Red (urgent)",
+    "danger": "Red (open)",
+    "warning": "Yellow (in progress)",
     "success": "Green (done)",
+    "info": "Blue (information)",
+    "neutral": "Grey (neutral)",
 }
 SCAN_VERDICTS: Choices = {
     "clean": "File checked (safe)",
@@ -59,6 +59,7 @@ SCAN_VERDICTS: Choices = {
     "unavailable": "Could not be checked",
     "infected": "Blocked (virus found)",
     "rejected_mime": "Blocked (file type not allowed)",
+    "link": "Link to another website",
 }
 MAILBOX_SYNC_STATUSES: Choices = {"ok": "Connected", "error": "Error", "not_synced": "Not synced yet"}
 # What people can register as, and whether an administrator has to approve them
@@ -104,3 +105,18 @@ RECORD_FIELD_LABELS: Choices = {
 
 def field_names(keys: Iterable[str]) -> str:
     return ", ".join(RECORD_FIELD_LABELS.get(key, key.replace("_", " ")) for key in keys)
+
+UPLOAD_TYPE_NAMES: Choices = {
+    "image/png": "PNG",
+    "image/jpeg": "JPG",
+    "image/webp": "WebP",
+    "application/pdf": "PDF",
+    "video/mp4": "MP4",
+    "video/webm": "WebM",
+    "text/plain": "text files",
+}
+
+
+def upload_types(allowed: Iterable[str]) -> Choices:
+    """The accepted file types in words. A type without a name here shows its technical one."""
+    return {mime: UPLOAD_TYPE_NAMES.get(mime, mime) for mime in allowed}

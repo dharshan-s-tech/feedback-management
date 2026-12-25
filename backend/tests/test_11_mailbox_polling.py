@@ -259,5 +259,5 @@ def test_message_parsing():
     mail = parse_message(msg.as_bytes(), "desk@example.com")
     assert (mail.from_name, mail.subject, mail.to_email) == ("Jürgen", "Über", "support+tk-abc@example.com")
     assert mail.body_text.startswith("Hello") and "bad()" not in mail.body_text and "x{}" not in mail.body_text
-    assert "A & B\nC" in mail.body_text and "offer.pdf" in mail.body_text
+    assert "Hello\nA & B\nC" in mail.body_text and [f.name for f in mail.files] == ["offer.pdf"]
     assert html_to_text("<div>a</div>\n\n\n<div>b</div>").split() == ["a", "b"]

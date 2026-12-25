@@ -19,7 +19,8 @@ type OptionKey =
   | 'comment_visibilities'
   | 'scan_verdicts'
   | 'status_tones'
-  | 'shift_suggestions';
+  | 'shift_suggestions'
+  | 'upload_types';
 
 // One colour per project status on every page; a status without an entry looks neutral
 const PROJECT_STATUS_BADGES: Record<string, string> = {
@@ -28,7 +29,7 @@ const PROJECT_STATUS_BADGES: Record<string, string> = {
   on_hold: 'badge-high',
   completed: 'badge-resolved',
 };
-export const projectStatusBadge = (status: string) => `badge ${PROJECT_STATUS_BADGES[status] ?? 'badge-medium'}`;
+export const projectStatusBadge = (status: string) => `badge ${PROJECT_STATUS_BADGES[status] ?? 'badge-normal'}`;
 
 // Fixed choices come from the server, which also validates them.
 export const useOptions = () => {

@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Optional, Tuple
 from app.core.config import settings
+from app.core.options import upload_types
 
 logger = logging.getLogger("opsdesk.scanner")
 
@@ -31,19 +32,10 @@ class ScanResult:
     scanner_down: bool = False
 
 PROGRAM_REFUSED = "Programs and scripts are not allowed"
-TYPE_NAMES = {
-    "image/png": "PNG",
-    "image/jpeg": "JPG",
-    "image/webp": "WebP",
-    "application/pdf": "PDF",
-    "video/mp4": "MP4",
-    "video/webm": "WebM",
-    "text/plain": "text files",
-}
 
 
 def _allowed_types_text() -> str:
-    return "Allowed types: " + ", ".join(TYPE_NAMES.get(mime, mime) for mime in settings.ALLOWED_UPLOAD_MIME_TYPES)
+    return "Allowed types: " + ", ".join(upload_types(settings.ALLOWED_UPLOAD_MIME_TYPES).values())
 
 
 def sniff_mime_type(data: bytes, declared_name: str = "") -> Tuple[bool, str, Optional[str]]:

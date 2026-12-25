@@ -4,11 +4,11 @@
 
 **100% Manual Bug Tracking · Dynamic Per-Project Taxonomies · Role-Scoped Portals**
 
-![Python](https://img.shields.io/badge/Python-3.12%2B-8B5A2B?style=for-the-badge&logo=python&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3.12%2B-2563EB?style=for-the-badge&logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-Async-6E451F?style=for-the-badge&logo=fastapi&logoColor=white)
-![React](https://img.shields.io/badge/React-19%20%2B%20TypeScript-2C1E16?style=for-the-badge&logo=react&logoColor=F7EFE4)
+![React](https://img.shields.io/badge/React-19%20%2B%20TypeScript-0F172A?style=for-the-badge&logo=react&logoColor=F8FAFC)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-563C2D?style=for-the-badge&logo=postgresql&logoColor=white)
-![Redis](https://img.shields.io/badge/Redis-7%20%2B%20ARQ-8B5A2B?style=for-the-badge&logo=redis&logoColor=white)
+![Redis](https://img.shields.io/badge/Redis-7%20%2B%20ARQ-2563EB?style=for-the-badge&logo=redis&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-Compose-3D2B20?style=for-the-badge&logo=docker&logoColor=white)
 ![License: MIT](https://img.shields.io/badge/License-MIT-6E451F?style=for-the-badge)
 
@@ -28,7 +28,7 @@ Generic issue trackers flatten internal engineering tasks and external client pr
 
 ```mermaid
 flowchart LR
-    Client["Client Portal<br/>(External Projects Only)"] -->|Send Feedback| BS["Business Support Hub<br/>(Translate + Route + Health)"]
+    Client["Client Portal<br/>(External Projects Only)"] -->|New Ticket| BS["Business Support Hub<br/>(Translate + Route + Health)"]
     Dev["Developer Workspace<br/>(Assigned Internal & External)"] <-->|Manual Status + Brief| BS
     Admin["Projects & People<br/>(Spaces + Dynamic RBAC)"] -->|Configure & Assign| BS
     BS --> API["FastAPI + PostgreSQL 16 + Redis 7"]
@@ -59,7 +59,7 @@ flowchart LR
 - **100% Manual Bug & Feedback Tracking**: Deterministic workflow statuses (`requires_deadline`, `requires_remarks`, `client_label`, and `auto_close_hours`) with **zero AI inference** (`ai_enabled: false`).
 - **Evidence Vault & Inbound Email**: Private file storage with MIME validation, signed download tokens, optional ClamAV scanning, Redis-deduplicated email webhooks, and outbound delivery retries.
 - **Audit Trail & Soft-Delete Recovery**: Searchable, trace-by-ID activity logs, CSV export, and one-click ticket recovery.
-- **Warm Brown & Beige UI**: Clean, distraction-free Warm Beige (`#F5EFE6`) and Espresso Brown (`#2C1E16`) interface with Espresso Dark mode and smooth GSAP motion.
+- **Slate & Cobalt UI**: Clean, distraction-free interface in slate (`#F8FAFC`, `#0F172A`) and cobalt (`#2563EB`), with a dark mode and smooth GSAP motion.
 
 ---
 
@@ -175,6 +175,10 @@ Opsdesk can also read mailboxes itself. Connect them under *Settings → Connect
 | Gmail / Google Workspace | OAuth client ID, client secret and a refresh token |
 | Microsoft 365 | Tenant ID, client ID and client secret of an app allowed to read the mailbox over IMAP |
 | Inbound webhook | Nothing; mail arrives through the signed webhook above |
+
+**Unknown senders**: an email from somebody without an account does not become a ticket at once. It waits under *Settings → Activity & Email Log* until somebody accepts or discards it; after the first accepted email the sender is known. Emails that the mail server marks as forged wait too. Change this with `INBOUND_UNKNOWN_SENDERS`, `INBOUND_APPROVED_DOMAINS` and `INBOUND_MAX_EMAILS_PER_SENDER_PER_HOUR`.
+
+**Cost**: a free mailbox is enough. Several addresses (aliases) can deliver into one mailbox. No paid email service is needed.
 
 The `worker` service checks each mailbox at its own interval, and *Check Now* checks it at once. The first check marks where to start, so mail that is already in the folder is not imported. Credentials are encrypted in the database and never shown again. The limits are the `MAILBOX_*` settings.
 

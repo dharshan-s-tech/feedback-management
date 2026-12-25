@@ -5,9 +5,11 @@ import hmac
 import os
 import time
 import uuid
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field, HttpUrl, TypeAdapter, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,25 +20,38 @@ from app.core.sanitizer import single_line
 from app.db.session import get_db
 from app.models import Attachment, Ticket, User
 from app.modules.evidence_vault.scanner import DOWNLOADABLE, ClamAVScanner, ScanVerdict
+from app.modules.evidence_vault.storage import discard_attachment, store_attachment, vault_path
 from app.services.audit_service import record_audit
 
 router = APIRouter(prefix="/evidence", tags=["Evidence Vault & ClamAV"])
 
+ATTACH_PERMISSIONS = (
+    "ticket:create_client",
+    "ticket:create_internal",
+    "ticket:comment_client",
+    "ticket:comment_internal",
+    "ticket:update_dev_status",
+)
+LINK_VERDICT = "link"  # nothing is stored here, so there is nothing to scan or to download
+MAX_LINK_LENGTH = 2000
 
 
-def vault_path(storage_key: str) -> str:
-    """Resolves a storage key and guarantees that the result stays inside the vault."""
-    root = os.path.realpath(settings.VAULT_STORAGE_DIR)
-    path = os.path.realpath(os.path.join(root, storage_key))
-    if os.path.commonpath([root, path]) != root:
-        raise HTTPException(status_code=404, detail="This file is no longer available")
-    return path
+class LinkCreate(BaseModel):
+    ticket_id: uuid.UUID
+    url: str = Field(..., max_length=MAX_LINK_LENGTH)
 
 
-def _write_file(path: str, content: bytes) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "xb") as f:
-        f.write(content)
+def clean_link(text: str) -> str:
+    """A complete http(s) address. Others, e.g. javascript:, would run in the browser of whoever opens them."""
+    text = text.strip()
+    try:
+        url = TypeAdapter(HttpUrl).validate_python(text if "://" in text else f"https://{text}")
+    except ValidationError:
+        url = None
+    # "https://bank.example@evil.example" looks like the bank, but opens the other site
+    if url is None or url.username or url.password or "." not in (url.host or "") or len(str(url)) > MAX_LINK_LENGTH:
+        raise HTTPException(status_code=422, detail="Please enter a full web address that starts with https://")
+    return str(url)
 
 
 def _sign_download(attachment_id: str, expires_at: int) -> str:
@@ -56,15 +71,7 @@ async def upload_ticket_evidence(
     db: AsyncSession = Depends(get_db),
 ):
     ticket, proj, _, perms = await load_ticket_for_user(db, user, ticket_id)
-    assert_any_permission(
-        user,
-        perms,
-        "ticket:create_client",
-        "ticket:create_internal",
-        "ticket:comment_client",
-        "ticket:comment_internal",
-        "ticket:update_dev_status",
-    )
+    assert_any_permission(user, perms, *ATTACH_PERMISSIONS)
 
     limit = settings.MAX_UPLOAD_SIZE_BYTES
     content = await file.read(limit + 1)
@@ -81,23 +88,12 @@ async def upload_ticket_evidence(
             detail=f"This file was not accepted: {scan_res.reason or scan_res.virus_name}",
         )
 
-    att_id = uuid.uuid4()
-    raw_name = os.path.basename((file.filename or "").replace("\\", "/"))
-    safe_name = single_line(raw_name, 200) or "attachment.bin"
-    # The user-supplied name never reaches the filesystem
-    storage_key = att_id.hex
-    dest_path = vault_path(storage_key)
-    await asyncio.to_thread(_write_file, dest_path, content)
-
-    att = Attachment(
-        id=att_id,
+    att = await store_attachment(
         ticket_id=ticket.id,
         uploaded_by_id=user.id,
-        file_name=safe_name,
-        mime_type=scan_res.detected_mime or "application/octet-stream",
-        size_bytes=len(content),
-        storage_key=storage_key,
-        scan_verdict=scan_res.verdict.value,
+        file_name=file.filename or "",
+        content=content,
+        scan=scan_res,
         is_resolution_proof=is_resolution_proof,
     )
     db.add(att)
@@ -110,12 +106,12 @@ async def upload_ticket_evidence(
         project_id=proj.id,
         ticket_id=ticket.id,
         ticket_serial_no=ticket.serial_no,
-        what_changed=f"Uploaded evidence '{safe_name}' ({SCAN_VERDICTS.get(att.scan_verdict, att.scan_verdict)})",
+        what_changed=f"Uploaded evidence '{att.file_name}' ({SCAN_VERDICTS.get(att.scan_verdict, att.scan_verdict)})",
     )
     try:
         await db.commit()
     except Exception:
-        await asyncio.to_thread(os.unlink, dest_path)
+        await discard_attachment(att)
         raise
     return {
         "status": "success",
@@ -127,6 +123,44 @@ async def upload_ticket_evidence(
             "scan_verdict": att.scan_verdict,
         },
     }
+
+
+@router.post(
+    "/link",
+    dependencies=[Depends(user_rate_limit("evidence_upload", lambda: settings.RATE_LIMIT_UPLOAD_PER_MINUTE))],
+)
+async def add_ticket_link(
+    payload: LinkCreate, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+):
+    """Attaches a link to a file that is stored elsewhere. The server never opens it."""
+    ticket, proj, _, perms = await load_ticket_for_user(db, user, payload.ticket_id)
+    assert_any_permission(user, perms, *ATTACH_PERMISSIONS)
+    url = clean_link(payload.url)
+    parts = urlsplit(url)
+    att = Attachment(
+        id=uuid.uuid4(),
+        ticket_id=ticket.id,
+        uploaded_by_id=user.id,
+        file_name=single_line(f"{parts.netloc}{parts.path}".rstrip("/"), 200),  # shows where it leads
+        mime_type="text/uri-list",
+        size_bytes=0,
+        link_url=url,
+        scan_verdict=LINK_VERDICT,
+    )
+    db.add(att)
+    await record_audit(
+        db,
+        actor=user,
+        action="evidence.uploaded",
+        entity_type="attachment",
+        entity_id=str(att.id),
+        project_id=proj.id,
+        ticket_id=ticket.id,
+        ticket_serial_no=ticket.serial_no,
+        what_changed=f"Added the link '{att.file_name}'",
+    )
+    await db.commit()
+    return {"status": "success", "attachment": {"id": str(att.id), "file_name": att.file_name, "link_url": att.link_url}}
 
 
 @router.get("/{attachment_id}/download-url")

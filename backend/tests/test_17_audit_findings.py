@@ -271,7 +271,7 @@ async def test_activity_log_names_things_in_words(client: AsyncClient):
     assert "Updated project 'Words' (status, project status text)" in texts
     name = next(u["name"] for u in (await client.get("/rbac/users")).json()["data"] if u["id"] == junior)
     assert f"Removed {name} from 'Words'" in texts
-    assert any(text.startswith("Created project 'Words' (Internal Team Only") for text in texts)
+    assert any(text.startswith("Created project 'Words' (Internal Projects") for text in texts)
 
 
 async def _status(client: AsyncClient, name: str) -> dict:
@@ -357,7 +357,7 @@ async def test_roles_say_which_projects_they_see(client: AsyncClient):
     access = {r["slug"]: r["project_access"] for r in (await client.get("/rbac/roles")).json()["data"]}
     assert access["super_admin"] == "All projects"
     expected = {
-        "sees_clients": "All Client-Facing projects",
+        "sees_clients": "All External Projects",
         "sees_all": "All projects",
         "sees_own": "Assigned projects only",
         "client_own": "Assigned projects only",
@@ -560,3 +560,58 @@ async def test_the_form_knows_who_may_leave_a_ticket_unassigned(client: AsyncCli
         await login_as(client, email)
         schema = (await client.get(f"/projects/{(await _project(client, 'EXTA'))['id']}/ticket-schema")).json()
         assert schema["capabilities"]["can_unassign"] is allowed, email
+
+
+@pytest.mark.asyncio
+async def test_links_can_be_attached(client: AsyncClient):
+    await login_as(client, CLIENT)
+    ticket = await _ticket(client, (await _project(client, "EXTA"))["id"])
+
+    async def add(url: str):
+        return await client.post("/evidence/link", json={"ticket_id": ticket["id"], "url": url})
+
+    for text, stored in (
+        ("https://1drv.ms/b/s!Abc?e=1", "https://1drv.ms/b/s!Abc?e=1"),
+        ("  onedrive.live.com/view ", "https://onedrive.live.com/view"),
+    ):
+        res = await add(text)
+        assert res.status_code == 200 and res.json()["attachment"]["link_url"] == stored, res.text
+    for bad in (
+        "", "hello", "javascript:alert(1)", "javascript://x.example/%0aalert(1)", "data:text/html,x", "file:///etc/passwd",
+        "ftp://files.example/a", "mailto:a@b.example", "https://bank.example@evil.example/", "https://", "https://localhost/x",
+        "https://a.example/" + "x" * 2000,
+    ):
+        assert (await add(bad)).status_code == 422, bad
+
+    files = (await client.get(f"/tickets/{ticket['id']}")).json()["ticket"]["attachments"]
+    assert {(f["file_name"], f["link_url"], f["scan_verdict"]) for f in files} == {
+        ("1drv.ms/b/s!Abc", "https://1drv.ms/b/s!Abc?e=1", "link"),
+        ("onedrive.live.com/view", "https://onedrive.live.com/view", "link"),
+    }
+    # There is no file behind it
+    assert (await client.get(f"/evidence/{files[0]['id']}/download-url")).status_code == 403
+
+    # Only people who can open the ticket may add to it
+    await login_as(client, ADMIN)
+    body = {"code": f"O{uuid.uuid4().hex[:6]}", "name": f"Other {uuid.uuid4().hex[:6]}"}
+    ticket = await _ticket(client, (await client.post("/projects", json=body)).json()["project"]["id"])
+    await login_as(client, CLIENT)
+    assert (await add("https://a.example/x")).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_a_project_with_links_can_be_deleted(client: AsyncClient):
+    await login_as(client, ADMIN)
+    body = {"code": f"L{uuid.uuid4().hex[:6]}", "name": f"Links {uuid.uuid4().hex[:6]}"}
+    project = (await client.post("/projects", json=body)).json()["project"]
+    ticket = await _ticket(client, project["id"])
+    assert (await client.post("/evidence/link", json={"ticket_id": ticket["id"], "url": "https://a.example/x"})).status_code == 200
+    assert (await client.delete(f"/projects/{project['id']}")).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_the_form_names_the_file_types_that_the_server_accepts(client: AsyncClient, monkeypatch):
+    monkeypatch.setattr(settings, "ALLOWED_UPLOAD_MIME_TYPES", ["application/pdf", "image/png"])
+    await login_as(client, CLIENT)
+    types = (await client.get("/rbac/options")).json()["upload_types"]
+    assert types == [{"value": "application/pdf", "label": "PDF"}, {"value": "image/png", "label": "PNG"}]

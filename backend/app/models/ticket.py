@@ -192,7 +192,9 @@ class Attachment(Base):
     file_name: Mapped[str] = mapped_column(String(240), nullable=False)
     mime_type: Mapped[str] = mapped_column(String(120), nullable=False, default="application/octet-stream")
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    storage_key: Mapped[str] = mapped_column(String(500), nullable=False)
+    # A file in the vault has a storage key, a file kept elsewhere (e.g. OneDrive) has a link
+    storage_key: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    link_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     scan_verdict: Mapped[str] = mapped_column(
         String(32), nullable=False, default="clean"
     )  # pending | clean | infected | unavailable | rejected_mime
@@ -220,6 +222,9 @@ class EmailDeliveryLog(Base):
     direction: Mapped[str] = mapped_column(String(16), nullable=False, default="outbound")
     event_type: Mapped[str] = mapped_column(String(64), nullable=False, default="general")
     message_id: Mapped[Optional[str]] = mapped_column(String(240), nullable=True, index=True)
+    # Inbound only
+    sender_email: Mapped[Optional[str]] = mapped_column(String(254), nullable=True, index=True)
+    sender_name: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     to_emails: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
     cc_emails: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
     subject: Mapped[str] = mapped_column(String(300), nullable=False)

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { X, Send, Paperclip, CheckCircle2, MessageSquareWarning, RotateCcw, ShieldAlert, Save, Trash2, Calendar } from 'lucide-react';
-import { apiFetch, QuickReply, TicketRow, WorkflowStatusItem } from '../lib/api';
+import { X, Send, CheckCircle2, MessageSquareWarning, MoreHorizontal, RotateCcw, ShieldAlert, Save, Trash2, Calendar } from 'lucide-react';
+import { apiFetch, QuickReply, TicketRow, TicketSchema } from '../lib/api';
 import { useOptions } from '../lib/options';
 import { personLabel } from '../lib/people';
 import { refreshTicketData } from '../lib/refresh';
@@ -9,23 +9,14 @@ import { useAuth } from '../context/AuthContext';
 import { statusLabel } from '../lib/text';
 import { closeOnBackdrop, useDialog } from '../lib/useDialog';
 import { AdvancedOptions, CheckField, Field } from './Modal';
-import { formatMinutes, SlaTimers } from '../lib/sla';
+import { formatMinutes } from '../lib/sla';
 import { AttachmentItem } from './AttachmentItem';
+import { AttachMenu } from './AttachMenu';
+import { addSpoken, SpeechButton } from './SpeechButton';
 import { Question, useConfirm, useGuardedClose } from '../lib/confirm';
 import { FormError, StatusBadge } from './Feedback';
+import { MenuItem, Popover } from './Popover';
 import { DurationInput, SlaBadge } from './SlaControls';
-
-interface TicketSchema {
-  editable_fields: string[];
-  capabilities: { can_set_sla: boolean; has_client: boolean; can_ask_client: boolean; can_unassign: boolean };
-  comment_visibilities: string[];
-  sla_minutes: SlaTimers | null;
-  modules: Array<{ id: string; name: string }>;
-  categories: Array<{ id: string; name: string }>;
-  statuses: WorkflowStatusItem[];
-  severities: string[];
-  assignable_users: Array<{ id: string; name: string; username?: string | null; email: string; role: string }>;
-}
 
 const triageOf = (ticket: TicketRow) => ({
   status_id: ticket.status.id,
@@ -182,6 +173,12 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
     }
   };
 
+  const handleAddLink = async (url: string) => {
+    if (!ticket) return;
+    await apiFetch('/evidence/link', { method: 'POST', body: JSON.stringify({ ticket_id: ticket.id, url }) });
+    await reload();
+  };
+
   const handleSoftDelete = async () => {
     if (!ticket || !(await confirm({ title: `Delete ticket #${ticket.ticket_number}`, text: 'It disappears from all lists. You can restore it from the activity log.', confirmLabel: 'Delete' }))) return;
     try {
@@ -246,10 +243,25 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
   const can = (field: string) => Boolean(schema?.editable_fields.includes(field));
   const canAssign = Boolean(schema?.assignable_users.length);
   const canSetSla = Boolean(schema?.capabilities.can_set_sla) && !ticket?.status.is_closed;
+  const canReopen = Boolean(ticket?.status.is_closed) && canCommentClient;
   const canSave = canAssign || canSetSla || Boolean(schema?.editable_fields.length);
   // The stored choice stays visible even if it can no longer be picked, e.g. an archived module
   const stored = (current: { id: string; name: string } | null, options: Array<{ id: string }>) =>
     current && !options.some((o) => o.id === current.id) ? <option value={current.id}>{current.name}</option> : null;
+
+  const remarksField = triage && (
+    <Field label={`Internal remarks${nextStatus?.requires_remarks ? ' * (required)' : ''}`}>
+      <textarea rows={2} disabled={!can('remarks')} value={triage.remarks} onChange={(e) => set({ remarks: e.target.value })} />
+    </Field>
+  );
+
+  // Less common steps of the staff, in the menu at the top
+  const actions = [
+    canReopen && { label: 'Reopen', icon: RotateCcw, run: handleReopen },
+    !ticket?.status.is_closed && ticket?.is_client_visible && schema?.capabilities.can_ask_client && { label: 'Ask Client', icon: MessageSquareWarning, run: handleAskClient },
+    !ticket?.status.is_closed && !ticket?.is_blocked && can('is_blocked') && { label: 'Blocked / Needs Info', icon: ShieldAlert, run: handleBlock },
+    hasPermission('ticket:delete') && { label: 'Delete', icon: Trash2, run: handleSoftDelete, danger: true },
+  ].filter((a): a is { label: string; icon: typeof Trash2; run: () => Promise<void>; danger?: boolean } => !isClient && Boolean(a));
 
   return (
     <div className="modal-overlay" onMouseDown={closeOnBackdrop(close)}>
@@ -276,62 +288,22 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
         ) : (
           <>
             {/* Header */}
-            <div
-              style={{
-                padding: '18px 24px',
-                borderBottom: '1px solid var(--border-subtle)',
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'flex-start',
-                flexWrap: 'wrap',
-                gap: '16px',
-              }}
-            >
-              <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px', flexWrap: 'wrap' }}>
-                  <span className="font-mono" style={{ fontSize: '12px', fontWeight: 700, color: 'var(--primary)' }}>
-                    #{ticket.ticket_number}{isClient ? '' : ` · No. ${ticket.serial_no}`}
-                  </span>
-                  <span className="badge badge-progress">{ticket.project.name}</span>
-                  <span className={`badge badge-${ticket.severity}`}>{labelOf('severities', ticket.severity)}</span>
-                  <StatusBadge status={ticket.status} />
-                  {ticket.is_blocked && !isClient && (
-                    <span className="badge badge-critical">BLOCKED</span>
-                  )}
-                  {ticket.reopened_by_client && <span className="badge badge-high">Reopened by client</span>}
-                  <SlaBadge sla={ticket.sla} isClosed={ticket.status.is_closed} />
-                </div>
-                <h2 style={{ fontSize: '17px', fontWeight: 700 }}>{ticket.subject}</h2>
-                <div style={{ fontSize: '12px', color: 'var(--text-subtle)', marginTop: '2px' }}>
-                  Raised by {ticket.raised_by_name}
-                  {isClient
-                    ? ` on ${new Date(ticket.created_at).toLocaleDateString()}`
-                    : ` via ${ticket.source_label} · ${ticket.status.is_closed ? 'Was open for' : 'Open for'} ${Math.floor(ticket.aging_minutes / 60)}h ${ticket.aging_minutes % 60}m`}
-                </div>
+            <div style={{ padding: '18px 24px', borderBottom: '1px solid var(--border-subtle)', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '16px', flexShrink: 0 }}>
+              <div style={{ minWidth: 0 }}>
+                <span className="font-mono" style={{ fontSize: '12px', fontWeight: 700, color: 'var(--primary)' }}>#{ticket.ticket_number}</span>
+                <h2 style={{ fontSize: '18px', fontWeight: 700, marginTop: '4px' }}>{ticket.subject}</h2>
               </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-                {ticket.can_confirm && canCommentClient && (
-                  <button type="button" onClick={handleConfirm} className="btn-primary"><CheckCircle2 size={13} /> Confirm Solved</button>
+              <div style={{ display: 'flex', gap: '8px', flexShrink: 0 }}>
+                {actions.length > 0 && (
+                  <Popover label="More actions" align="right" trigger={<MoreHorizontal size={16} />}>
+                    {(closeMenu) => actions.map(({ label, icon: Icon, danger, run }) => (
+                      <MenuItem key={label} danger={danger} onClick={() => { closeMenu(); void run(); }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}><Icon size={14} /> {label}</span>
+                      </MenuItem>
+                    ))}
+                  </Popover>
                 )}
-                {ticket.status.is_closed && canCommentClient && (
-                  <button type="button" onClick={handleReopen} className="btn-secondary"><RotateCcw size={13} /> Reopen</button>
-                )}
-                {!ticket.status.is_closed && ticket.is_client_visible && schema?.capabilities.can_ask_client && (
-                  <button type="button" onClick={handleAskClient} className="btn-secondary"><MessageSquareWarning size={13} /> Ask Client</button>
-                )}
-                {!ticket.status.is_closed && !ticket.is_blocked && can('is_blocked') && (
-                  <button type="button" onClick={handleBlock} className="btn-secondary"><ShieldAlert size={13} /> Blocked / Needs Info</button>
-                )}
-                {!isClient && hasPermission('ticket:delete') && (
-                  <button type="button" onClick={handleSoftDelete} className="btn-danger" title="Deleted tickets can be restored from the activity log">
-                    <Trash2 size={13} />
-                    <span>Delete</span>
-                  </button>
-                )}
-                <button type="button" onClick={close} className="btn-secondary">
-                  <X size={14} /> Close
-                </button>
+                <button type="button" onClick={close} className="btn-secondary" aria-label="Close" title="Close"><X size={16} /></button>
               </div>
             </div>
 
@@ -341,46 +313,28 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
               </div>
             )}
 
-            {/* What people change most, always in view */}
-            {!isClient && schema && triage && (
-              <div className="ops-form-grid" style={{ padding: '12px 24px', borderBottom: '1px solid var(--border-subtle)', flexShrink: 0, backgroundColor: 'var(--bg-card-subtle)', alignItems: 'end', fontSize: '12.5px' }}>
-                <Field label="Status">
-                  <select disabled={!can('status_id')} value={triage.status_id} onChange={(e) => set({ status_id: e.target.value })}>
-                    {stored(ticket.status, schema.statuses)}
-                    {schema.statuses.map((s) => {
-                      const needs = [s.requires_remarks && 'remarks', s.requires_deadline && 'deadline'].filter(Boolean).join(' + ');
-                      return <option key={s.id} value={s.id}>{statusLabel(s, schema.statuses)}{needs ? ` (needs ${needs})` : ''}</option>;
-                    })}
-                  </select>
-                </Field>
-                <Field label="Action owner">
-                  <select disabled={!canAssign} value={triage.action_owner_id} onChange={(e) => set({ action_owner_id: e.target.value })}>
-                    <option value="" disabled={Boolean(ticket.action_owner) && !schema.capabilities.can_unassign}>Unassigned</option>
-                    {stored(ticket.action_owner, schema.assignable_users)}
-                    {schema.assignable_users.map((u) => <option key={u.id} value={u.id}>{personLabel(u, u.role)}</option>)}
-                  </select>
-                </Field>
-                <Field label={`Deadline${nextStatus?.requires_deadline ? ' * (required)' : ''}`}>
-                  <input type="date" disabled={!can('deadline_date')} value={triage.deadline_date} onChange={(e) => set({ deadline_date: e.target.value })} />
-                </Field>
-                {canSave && (
-                  <button type="button" onClick={handleSaveTriage} disabled={saving} className="btn-primary" style={{ justifyContent: 'center', height: '36px' }}>
-                    <Save size={14} />
-                    <span>{saving ? 'Saving...' : 'Save Changes'}</span>
-                  </button>
-                )}
-              </div>
-            )}
-
             {/* Body Split */}
-            <div style={{ display: 'grid', gridTemplateColumns: isClient ? '1fr' : '1.35fr 1fr', overflowY: 'auto', flex: 1 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: isClient ? '1fr' : 'minmax(0, 1fr) 320px', overflowY: 'auto', flex: 1 }}>
               {/* Left: Descriptions, Translation & Thread */}
-              <div style={{ padding: '20px 24px', borderRight: isClient ? 'none' : '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                <div className="ops-card" style={{ backgroundColor: 'var(--bg-card-subtle)', padding: '14px' }}>
-                  <div style={{ fontSize: '11px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-subtle)', marginBottom: '6px' }}>
-                    {isClient ? 'Feedback' : 'Original Request'}
+              <div style={{ padding: '20px 24px', borderRight: isClient ? 'none' : '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: '22px' }}>
+                {isClient && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <StatusBadge status={ticket.status} />
+                    <span className={`badge badge-${ticket.severity}`}>{labelOf('severities', ticket.severity)}</span>
+                    {ticket.can_confirm && canCommentClient && (
+                      <button type="button" onClick={handleConfirm} className="btn-primary" style={{ marginLeft: 'auto' }}><CheckCircle2 size={13} /> Confirm Solved</button>
+                    )}
+                    {canReopen && <button type="button" onClick={handleReopen} className="btn-secondary"><RotateCcw size={13} /> Reopen</button>}
                   </div>
-                  <div style={{ fontSize: '13.5px', whiteSpace: 'pre-wrap' }}>{ticket.original_description}</div>
+                )}
+                <div className="ops-card" style={{ backgroundColor: 'var(--bg-card-subtle)', padding: '16px' }}>
+                  <div style={{ fontSize: '11px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-subtle)', marginBottom: '6px' }}>
+                    {isClient ? 'Your Request' : 'Original Request'}
+                  </div>
+                  <div style={{ fontSize: '14px', whiteSpace: 'pre-wrap' }}>{ticket.original_description}</div>
+                  <div style={{ fontSize: '12px', color: 'var(--text-subtle)', marginTop: '10px' }}>
+                    {ticket.project.name} · {ticket.raised_by_name} · {new Date(ticket.created_at).toLocaleDateString()}{!isClient && ` · via ${ticket.source_label}`}
+                  </div>
                   {Object.entries(ticket.custom_fields ?? {}).map(([label, value]) => (
                     <div key={label} style={{ marginTop: '10px', paddingTop: '8px', borderTop: '1px solid var(--border-subtle)', fontSize: '12.5px' }}>
                       <strong style={{ color: 'var(--primary)', textTransform: 'capitalize' }}>{label.replaceAll('_', ' ')}:</strong> <span>{String(value)}</span>
@@ -408,24 +362,11 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
 
                 {/* Attachments */}
                 <div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '8px' }}>
                     <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-subtle)' }}>
                       Attachments ({ticket.attachments.length})
                     </span>
-                    <label className="btn-secondary" style={{ padding: '4px 10px', fontSize: '11.5px', cursor: 'pointer' }}>
-                      <Paperclip size={13} />
-                      <span>{uploading ? 'Uploading...' : 'Upload File'}</span>
-                      <input
-                        type="file"
-                        className="visually-hidden"
-                        disabled={uploading}
-                        onChange={(e) => {
-                          const file = e.target.files?.[0];
-                          e.target.value = ''; // so the same file can be picked again
-                          if (file) handleUploadEvidence(file);
-                        }}
-                      />
-                    </label>
+                    <AttachMenu label={uploading ? 'Uploading...' : 'Attach File or Link'} disabled={uploading} onFiles={([file]) => handleUploadEvidence(file)} onLink={handleAddLink} />
                   </div>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
                     {ticket.attachments.map((att) => <AttachmentItem key={att.id} attachment={att} showVerdict={!isClient} onError={setError} />)}
@@ -448,7 +389,7 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
                           backgroundColor:
                             c.visibility === 'client_public'
                               ? 'var(--bg-card-subtle)'
-                              : 'rgba(245, 158, 11, 0.1)',
+                              : 'color-mix(in srgb, var(--high-dot) 10%, transparent)',
                         }}
                       >
                         <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11.5px', marginBottom: '4px' }}>
@@ -456,7 +397,7 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
                             {c.author_name} · <span style={{ color: 'var(--text-subtle)', fontWeight: 500 }}>{c.author_role_label}</span>
                           </strong>
                           <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                            {!isClient && <span className="badge badge-medium" style={{ fontSize: '10px' }}>{c.visibility_label}</span>}
+                            {!isClient && <span className="badge badge-normal" style={{ fontSize: '10px' }}>{c.visibility_label}</span>}
                             {c.can_delete && (
                               <button type="button" onClick={() => handleDeleteComment(c.id)} aria-label={`Delete comment by ${c.author_name}`} title="Delete comment" style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--urgent-text)', padding: '2px' }}>
                                 <Trash2 size={12} />
@@ -471,40 +412,30 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
 
                   {(isClient ? canCommentClient : visibilities.length > 0) && (
                     <form onSubmit={handlePostComment} style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                      {!isClient && (
-                        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                          {visibilities.map((c) => (
-                            <button
-                              key={c.value}
-                              type="button"
-                              aria-pressed={commentVisibility === c.value}
-                              onClick={() => setCommentVisibility(c.value)}
-                              className={commentVisibility === c.value ? 'btn-primary' : 'btn-secondary'}
-                              style={{ padding: '4px 10px', fontSize: '11.5px' }}
-                            >
-                              {c.label}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                      {!isClient && hasClient && (
-                        <small style={{ color: 'var(--text-subtle)' }}>
-                          {commentVisibility === 'client_public' ? 'The client will see this comment.' : 'Hidden from the client.'}
-                        </small>
-                      )}
-                      <div style={{ display: 'flex', gap: '8px' }}>
-                        <input
-                          type="text"
-                          aria-label="Comment"
-                          value={commentText}
-                          onChange={(e) => setCommentText(e.target.value)}
-                          placeholder={isClient ? 'Write a message to the support team' : 'Add a comment'}
-                          style={{ flex: 1, height: '36px', padding: '0 12px', fontSize: '13px' }}
-                        />
-                        <button type="submit" disabled={commenting || !commentText.trim()} className="btn-primary">
-                          <Send size={13} />
-                          <span>{commenting ? 'Sending...' : 'Send'}</span>
-                        </button>
+                      <textarea
+                        rows={3}
+                        aria-label="Comment"
+                        value={commentText}
+                        onChange={(e) => setCommentText(e.target.value)}
+                        placeholder={isClient ? 'Write a message to the support team' : 'Add a comment'}
+                        style={{ width: '100%', padding: '10px 12px', fontSize: '13.5px' }}
+                      />
+                      <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                        {!isClient && (
+                          <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', color: 'var(--text-subtle)' }}>
+                            Visible to:
+                            <select value={commentVisibility} onChange={(e) => setCommentVisibility(e.target.value)} style={{ height: '34px', padding: '0 8px', fontSize: '12.5px' }}>
+                              {visibilities.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
+                            </select>
+                          </label>
+                        )}
+                        <span style={{ marginLeft: 'auto', display: 'flex', gap: '8px' }}>
+                          <SpeechButton compact disabled={commenting} onText={(spoken) => setCommentText((text) => addSpoken(text, spoken))} onError={setError} />
+                          <button type="submit" disabled={commenting || !commentText.trim()} className="btn-primary">
+                            <Send size={13} />
+                            <span>{commenting ? 'Sending...' : 'Send'}</span>
+                          </button>
+                        </span>
                       </div>
                     </form>
                   )}
@@ -519,13 +450,50 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
               )}
               {!isClient && schema && triage && (
                 <div style={{ padding: '20px 22px', display: 'flex', flexDirection: 'column', gap: '12px', fontSize: '12.5px' }}>
-                  <div style={{ fontSize: '12px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-subtle)' }}>Ticket Details</div>
+                  {(ticket.is_blocked || ticket.reopened_by_client || ticket.sla?.enabled) && (
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                      {ticket.is_blocked && <span className="badge badge-critical">Blocked</span>}
+                      {ticket.reopened_by_client && <span className="badge badge-high">Reopened by client</span>}
+                      <SlaBadge sla={ticket.sla} isClosed={ticket.status.is_closed} />
+                      {ticket.is_blocked && ticket.blocker_reason && <span style={{ flexBasis: '100%' }}>{ticket.blocker_reason}</span>}
+                    </div>
+                  )}
+                  <Field label="Status">
+                    <select disabled={!can('status_id')} value={triage.status_id} onChange={(e) => set({ status_id: e.target.value })}>
+                      {stored(ticket.status, schema.statuses)}
+                      {schema.statuses.map((s) => {
+                        const needs = [s.requires_remarks && 'remarks', s.requires_deadline && 'deadline'].filter(Boolean).join(' + ');
+                        return <option key={s.id} value={s.id}>{statusLabel(s, schema.statuses)}{needs ? ` (needs ${needs})` : ''}</option>;
+                      })}
+                    </select>
+                  </Field>
+                  <Field label="Assigned To">
+                    <select disabled={!canAssign} value={triage.action_owner_id} onChange={(e) => set({ action_owner_id: e.target.value })}>
+                      <option value="" disabled={Boolean(ticket.action_owner) && !schema.capabilities.can_unassign}>Unassigned</option>
+                      {stored(ticket.action_owner, schema.assignable_users)}
+                      {schema.assignable_users.map((u) => <option key={u.id} value={u.id}>{personLabel(u, u.role)}</option>)}
+                    </select>
+                  </Field>
+                  <Field label="Priority">
+                    <select disabled={!can('severity')} value={triage.severity} onChange={(e) => set({ severity: e.target.value })}>
+                      {schema.severities.map((sv) => <option key={sv} value={sv}>{labelOf('severities', sv)}</option>)}
+                    </select>
+                  </Field>
+                  <Field label={`Deadline${nextStatus?.requires_deadline ? ' * (required)' : ''}`}>
+                    <input type="date" disabled={!can('deadline_date')} value={triage.deadline_date} onChange={(e) => set({ deadline_date: e.target.value })} />
+                  </Field>
+                  {nextStatus?.requires_remarks && remarksField}
+                  {canSave && (
+                    <button type="button" onClick={handleSaveTriage} disabled={saving} className="btn-primary" style={{ justifyContent: 'center', height: '38px' }}>
+                      <Save size={14} />
+                      <span>{saving ? 'Saving...' : 'Save Changes'}</span>
+                    </button>
+                  )}
+                  <AdvancedOptions key={ticket.id} title="More details" defaultOpen={ticket.is_blocked}>
+                  <p style={{ color: 'var(--text-subtle)' }}>
+                    No. {ticket.serial_no} · {ticket.status.is_closed ? 'Was open for' : 'Open for'} {Math.floor(ticket.aging_minutes / 60)}h {ticket.aging_minutes % 60}m
+                  </p>
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
-                    <Field label="Severity">
-                      <select disabled={!can('severity')} value={triage.severity} onChange={(e) => set({ severity: e.target.value })}>
-                        {schema.severities.map((sv) => <option key={sv} value={sv}>{labelOf('severities', sv)}</option>)}
-                      </select>
-                    </Field>
                     <Field label="Module">
                       <select disabled={!can('module_id')} value={triage.module_id} onChange={(e) => set({ module_id: e.target.value })}>
                         <option value="">None</option>
@@ -560,9 +528,6 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
                       )}
                     </>
                   )}
-                  <Field label={`Internal remarks${nextStatus?.requires_remarks ? ' * (required)' : ''}`}>
-                    <textarea rows={2} disabled={!can('remarks')} value={triage.remarks} onChange={(e) => set({ remarks: e.target.value })} />
-                  </Field>
                   {hasClient && <CheckField label="Visible to the client" disabled={!can('is_client_visible')} checked={triage.is_client_visible} onChange={(is_client_visible) => set({ is_client_visible })} />}
 
                   <div style={{ padding: '10px', borderRadius: '8px', border: '1px solid var(--border-subtle)', backgroundColor: 'var(--bg-card-subtle)' }}>
@@ -584,7 +549,7 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
                     )}
                   </div>
 
-                  <AdvancedOptions key={ticket.id} title="Time limit, emails and notes" defaultOpen={triage.sla_enabled || Boolean(ticket.meeting_notes?.length)}>
+                  {!nextStatus?.requires_remarks && remarksField}
                   <div style={{ padding: '10px', borderRadius: '8px', border: '1px solid var(--border-subtle)', backgroundColor: 'var(--bg-card-subtle)', display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '8px' }}>
                     <CheckField label="Time limit (SLA)" disabled={!canSetSla} checked={triage.sla_enabled} onChange={(sla_enabled) => set({ sla_enabled })} />
                     {triage.sla_enabled && (

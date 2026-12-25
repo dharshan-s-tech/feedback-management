@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Download, File, FileAudio, FileImage, FileSpreadsheet, FileText, Play } from 'lucide-react';
+import { Download, File, FileAudio, FileImage, FileSpreadsheet, FileText, ExternalLink, Play } from 'lucide-react';
 import { apiFetch, TicketRow } from '../lib/api';
 import { useOptions } from '../lib/options';
 
@@ -33,6 +33,14 @@ export const AttachmentItem: React.FC<{ attachment: Attachment; showVerdict: boo
       onError(err instanceof Error ? err.message : 'The file could not be opened');
     }
   };
+
+  if (attachment.link_url) {
+    return (
+      <a href={attachment.link_url} target="_blank" rel="noopener noreferrer" className="btn-secondary" title={`Opens ${attachment.link_url}`} style={{ padding: '6px 10px', fontSize: '12px', textDecoration: 'none', maxWidth: '100%', overflowWrap: 'anywhere' }}>
+        <ExternalLink size={13} style={{ flexShrink: 0 }} /> <span>{attachment.file_name}</span>
+      </a>
+    );
+  }
 
   return (
     <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' }}>

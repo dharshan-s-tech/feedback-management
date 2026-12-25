@@ -162,10 +162,7 @@ export const LoginPage: React.FC = () => {
         alignItems: 'center',
         justifyContent: 'center',
         padding: '24px',
-        background:
-          theme === 'dark'
-            ? 'radial-gradient(circle at top right, #3B291D 0%, #19110C 60%)'
-            : 'radial-gradient(circle at top right, #E7D8C3 0%, #F5EFE6 60%)',
+        background: 'radial-gradient(circle at top right, var(--login-glow) 0%, var(--bg-canvas) 60%)',
       }}
     >
       <div className="ops-card login-anim" style={{ width: '100%', maxWidth: '470px', padding: '32px' }}>
@@ -174,7 +171,7 @@ export const LoginPage: React.FC = () => {
             <img src={theme === 'dark' ? logoLight : logo} alt="IITM Pravartak" style={{ height: '42px', width: 'auto', display: 'block' }} />
             <div>
               <div style={{ fontSize: '18px', fontWeight: 700, letterSpacing: '-0.02em' }}>Opsdesk</div>
-              <div style={{ fontSize: '11px', color: 'var(--text-subtle)' }}>Feedback & ticket tracking</div>
+              <div style={{ fontSize: '11px', color: 'var(--text-subtle)' }}>Ticket tracking</div>
             </div>
           </div>
           <button aria-label="Toggle theme" onClick={toggleTheme} className="btn-secondary" type="button" style={{ padding: '6px 10px' }}>

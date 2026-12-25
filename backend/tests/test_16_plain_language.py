@@ -15,7 +15,7 @@ async def _project(client: AsyncClient, code: str) -> dict:
 async def test_labels_come_from_the_server_without_jargon(client: AsyncClient):
     await login_as(client, "superadmin@opsdesk-test.com")
     options = (await client.get("/rbac/options")).json()
-    assert {c["value"]: c["label"] for c in options["space_types"]} == {"external": "Client-Facing", "internal": "Internal Team Only"}
+    assert {c["value"]: c["label"] for c in options["space_types"]} == {"external": "External Projects", "internal": "Internal Projects"}
     assert {c["value"] for c in options["status_tones"]} == set(STATUS_TONES)
     assert next(c["label"] for c in options["scan_verdicts"] if c["value"] == "clean") == "File checked (safe)"
 

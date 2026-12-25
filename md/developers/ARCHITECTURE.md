@@ -114,15 +114,15 @@ Located under `frontend/src/`:
 | `/projects/:projectSlug` | `ProjectDetailPage.tsx` | Members of the project; tabs by permission | One project: Tickets, Project Health, Modules & Categories, People & Teams, Email Alerts |
 | `/support` | `BusinessSupportHubPage.tsx` | `admin`, `business_support` | Cross-project portfolio metrics, workload cards & project health overview |
 | `/dev` | `DeveloperWorkspacePage` (`RoleHomePages.tsx`) | `developer` | Assigned Internal & External projects + personal assigned ticket queue |
-| `/client` | `ClientPortalPage` (`RoleHomePages.tsx`) | `client` | Assigned External projects only + Send Feedback CTA |
+| `/client` | `ClientPortalPage` (`RoleHomePages.tsx`) | `client` | Assigned External projects only + New Ticket CTA |
 | `/feedback` | `FeedbackWorkspacePage.tsx` | All Authenticated | Filterable ticket grid, bulk triage, survey charts, meeting notes & Excel export |
 | `/people` | `PeopleAndTeamsPage.tsx` | `admin` | Staff approval queue, User hierarchy table & Team roster management |
 | `/settings` | `SettingsAndLogsPage.tsx` | `admin`, `business_support` | Workflow Statuses, Dynamic Roles & Permissions, Connected Email Inboxes, Activity & Email Log |
 | `/profile` | `ProfilePage.tsx` | All Authenticated | Availability selector, editable profile & shift info, password change, team/project summary |
 
 ### Visual Theme System (`index.css`)
-- **Default Light Theme**: Warm Beige (`#F5EFE6` canvas, `#FCF9F4` cards, `#2C1E16` espresso sidebar, `#8B5A2B` saddle brown primary actions).
-- **Dark Theme**: Espresso Dark (`#19110C` canvas, `#231912` cards, `#B88655` warm tan accents).
+- **Default Light Theme**: Slate & Cobalt (`#F8FAFC` canvas, `#FFFFFF` cards, `#0F172A` slate sidebar, `#2563EB` cobalt primary actions).
+- **Dark Theme**: Slate dark (`#0B1120` canvas, `#131C2F` cards, `#60A5FA` cobalt accents).
 
 ---
 

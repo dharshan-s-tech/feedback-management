@@ -22,7 +22,7 @@ export const PAGE_NAMES = {
   dev: 'Workspace',
   client: 'Dashboard',
   tickets: 'Tickets',
-  feedback: 'My Feedback',
+  feedback: 'My Tickets',
   people: 'People & Teams',
   settings: 'Settings',
 };
@@ -36,7 +36,7 @@ export const CLIENT_TEXT_HINT = 'Shown to the client. Use plain language, no int
 export const fieldNames = (isClient: boolean) =>
   isClient
     ? { module: 'Area', severity: 'Priority', severities: 'priorities', subject: 'Summary', noModule: 'General' }
-    : { module: 'Module', severity: 'Severity', severities: 'severities', subject: 'Subject', noModule: '—' };
+    : { module: 'Module', severity: 'Priority', severities: 'priorities', subject: 'Subject', noModule: '—' };
 
 export const HOME_NAMES: Record<Archetype, string> = {
   admin: PAGE_NAMES.admin,

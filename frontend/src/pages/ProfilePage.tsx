@@ -252,7 +252,7 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
               <h1 style={{ fontSize: '22px', fontWeight: 700 }}>{user.name}</h1>
               <span className="badge badge-progress">{user.role.name}</span>
               {!isClient && user.seniority !== 'na' && (
-                <span className="badge badge-medium" style={{ textTransform: 'capitalize' }}>
+                <span className="badge badge-normal" style={{ textTransform: 'capitalize' }}>
                   {labelOf('seniorities', user.seniority)}
                 </span>
               )}
@@ -297,7 +297,7 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
             title="Switch Light / Dark Appearance"
           >
             {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
-            <span>{theme === 'dark' ? 'Warm Beige' : 'Espresso Dark'}</span>
+            <span>{theme === 'dark' ? 'Light Mode' : 'Dark Mode'}</span>
           </button>
         </div>
       </div>
@@ -701,7 +701,7 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
                 <div>
                   <div style={{ fontSize: '13px', fontWeight: 600 }}>Interface Theme</div>
                   <div style={{ fontSize: '12px', color: 'var(--text-subtle)' }}>
-                    Currently using {theme === 'dark' ? 'Espresso Dark' : 'Warm Beige'}
+                    Currently using {theme === 'dark' ? 'Dark Mode' : 'Light Mode'}
                   </div>
                 </div>
                 <button type="button" className="btn-secondary" onClick={toggleTheme}>
@@ -844,7 +844,7 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
                 <span>My Projects{projectsQuery.data && ` (${projects.length})`}</span>
               </h2>
               <button type="button" className="btn-secondary" onClick={() => navigate('/feedback')}>
-                {isClient ? 'View Feedback →' : 'View Tickets →'}
+                View Tickets →
               </button>
             </div>
             {!projectsQuery.data ? (

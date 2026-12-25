@@ -48,7 +48,7 @@ Opsdesk is designed for **multi-project software delivery agencies, IT product t
   - Submit observations/bugs against the exact modules relevant to their product (with file/screenshot attachments).
   - Track progress in plain language (`Open`, `In Progress`, `Needs Clarification`, `In Testing`, `Released`, `Closed`).
   - Export filtered feedback logs to Excel (`.xlsx`) for internal stakeholder reviews.
-- **Primary Views**: **Dashboard (`/client`)**, **My Feedback (`/feedback`)**, **Profile (`/profile`)**.
+- **Primary Views**: **Dashboard (`/client`)**, **My Tickets (`/feedback`)**, **Profile (`/profile`)**.
 
 ---
 

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { X, Plus, Paperclip, Mic, Square } from 'lucide-react';
+import { X, Plus, Link2, Mic, Square } from 'lucide-react';
 import { apiFetch, ProjectItem, Severity } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { fieldNames } from '../lib/access';
@@ -8,9 +8,11 @@ import { useOptions } from '../lib/options';
 import { personLabel } from '../lib/people';
 import { refreshTicketData } from '../lib/refresh';
 import { formatMinutes, SlaTimers } from '../lib/sla';
+import { AttachMenu } from './AttachMenu';
 import { FormError } from './Feedback';
 import { AdvancedOptions, CheckField } from './Modal';
 import { DurationInput } from './SlaControls';
+import { addSpoken, SpeechButton } from './SpeechButton';
 import { useSlideReveal } from '../lib/motion';
 import { useGuardedClose } from '../lib/confirm';
 import { closeOnBackdrop, useDialog } from '../lib/useDialog';
@@ -84,6 +86,7 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
   const [slaMinutes, setSlaMinutes] = useState<number | null>(null);
   const [moduleDetail, setModuleDetail] = useState('');
   const [files, setFiles] = useState<File[]>([]);
+  const [links, setLinks] = useState<string[]>([]);
   const [recording, setRecording] = useState(false);
   const [mediaRecorder, setMediaRecorder] = useState<MediaRecorder | null>(null);
   const [error, setError] = useState('');
@@ -92,7 +95,7 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
   const [created, setCreated] = useState<{ id: string; ticket_number: string } | null>(null);
   const micStream = useRef<MediaStream | null>(null);
   const guardedClose = useGuardedClose(onClose);
-  const close = () => void guardedClose(!created && Boolean(subject || description || bsBrief || files.length || recording));
+  const close = () => void guardedClose(!created && Boolean(subject || description || bsBrief || files.length || links.length || recording));
   const modalRef = useDialog(close);
 
   // Release the microphone when the modal closes during a recording
@@ -236,12 +239,22 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
           reason = `${f.name}: ${err.message}`;
         }
       }
+      const failedLinks: string[] = [];
+      for (const url of links) {
+        try {
+          await apiFetch('/evidence/link', { method: 'POST', body: JSON.stringify({ ticket_id: ticket.id, url }) });
+        } catch (err: any) {
+          failedLinks.push(url);
+          reason = `${url}: ${err.message}`;
+        }
+      }
 
       await refreshTicketData(queryClient);
-      if (failed.length > 0) {
+      if (failed.length + failedLinks.length > 0) {
         setFiles(failed);
+        setLinks(failedLinks);
         setError(
-          `Ticket #${ticket.ticket_number} was created, but ${failed.length} file(s) could not be attached (${reason}). Send again to retry only the upload, choose another file, or close this window.`
+          `Ticket #${ticket.ticket_number} was created, but ${failed.length + failedLinks.length} file(s) or link(s) could not be attached (${reason}). Send again to retry only the upload, choose another file, or close this window.`
         );
         return;
       }
@@ -261,14 +274,14 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
         role="dialog"
         tabIndex={-1}
         aria-modal="true"
-        aria-label={isClient ? 'Send Feedback' : 'New Ticket'}
+        aria-label="New Ticket"
         className="modal-content"
         style={{ maxWidth: '680px', padding: '24px', overflowY: 'auto' }}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
           <div>
             <h2 style={{ fontSize: '18px', fontWeight: 700 }}>
-              {isClient ? 'Send Feedback' : 'New Ticket'}
+              New Ticket
             </h2>
             <p style={{ fontSize: '12px', color: 'var(--text-subtle)' }}>Fields marked * are required.</p>
           </div>
@@ -488,27 +501,20 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
 
               {/* Evidence Attachments + Voice Memo */}
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-                <label className="btn-secondary" style={{ cursor: 'pointer' }}>
-                  <Paperclip size={14} />
-                  <span>Attach Files</span>
-                  <input
-                    type="file"
-                    multiple
-                    className="visually-hidden"
-                    onChange={(e) => {
-                      const picked = Array.from(e.target.files || []);
-                      e.target.value = ''; // so the same file can be picked again
-                      setFiles((prev) => [...prev, ...picked]);
-                    }}
-                  />
-                </label>
+                <AttachMenu label="Attach Files or Links" multiple onFiles={(picked) => setFiles((prev) => [...prev, ...picked])} onLink={(url) => setLinks((prev) => [...prev.filter((other) => other !== url), url])} />
                 <button type="button" onClick={toggleVoiceNote} className="btn-secondary">
                   {recording ? <Square size={14} color="var(--urgent-dot)" /> : <Mic size={14} />}
                   <span>{recording ? 'Stop Voice Note' : 'Record Voice Note'}</span>
                 </button>
+                <SpeechButton disabled={submitting || recording} onText={(spoken) => setDescription((text) => addSpoken(text, spoken))} onError={setError} />
                 {files.map((f, index) => (
                   <button key={`${f.name}-${index}`} type="button" className="btn-secondary" title="Remove this file" aria-label={`Remove ${f.name}`} onClick={() => setFiles((prev) => prev.filter((other) => other !== f))} style={{ padding: '4px 9px', fontSize: '11.5px' }}>
                     {f.name} <X size={11} />
+                  </button>
+                ))}
+                {links.map((url) => (
+                  <button key={url} type="button" className="btn-secondary" title="Remove this link" aria-label={`Remove ${url}`} onClick={() => setLinks((prev) => prev.filter((other) => other !== url))} style={{ padding: '4px 9px', fontSize: '11.5px', maxWidth: '100%' }}>
+                    <Link2 size={11} /> <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '260px' }}>{url.replace(/^https?:\/\//, '')}</span> <X size={11} />
                   </button>
                 ))}
               </div>
@@ -521,7 +527,7 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
             </button>
             <button type="submit" disabled={submitting || recording || !canCreate} className="btn-primary">
               <Plus size={14} />
-              <span>{submitting ? 'Sending...' : recording ? 'Stop the recording first' : isClient ? 'Send Feedback' : 'Create Ticket'}</span>
+              <span>{submitting ? 'Sending...' : recording ? 'Stop the recording first' : 'Create Ticket'}</span>
             </button>
           </div>
         </form>

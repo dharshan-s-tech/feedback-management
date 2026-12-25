@@ -19,12 +19,12 @@ export const FormError: React.FC<{ message?: string | null }> = ({ message }) =>
 /** Clients are not told about spaces, so for them there is nothing to show. */
 export const SpaceBadge: React.FC<{ space: SpaceType | null }> = ({ space }) => {
   const { labelOf } = useOptions();
-  return space && <span className={`badge ${space === 'external' ? 'badge-progress' : 'badge-medium'}`}>{labelOf('space_types', space)}</span>;
+  return space && <span className={`badge ${space === 'external' ? 'badge-progress' : 'badge-normal'}`}>{labelOf('space_types', space)}</span>;
 };
 
 const TONE_BADGES: Record<StatusTone, string> = {
   info: 'badge-progress',
-  neutral: 'badge-medium',
+  neutral: 'badge-normal',
   warning: 'badge-high',
   danger: 'badge-critical',
   success: 'badge-resolved',
@@ -52,7 +52,7 @@ export const EmptyState: React.FC<{ icon: React.ComponentType<{ size?: number; c
 
 /** The short number of a project; clients do not get one. */
 export const FlagBadge: React.FC<{ flag: number | null }> = ({ flag }) =>
-  flag !== null && <span className="badge badge-medium font-mono" style={{ fontSize: '10.5px', whiteSpace: 'nowrap' }}>Flag {flag}</span>;
+  flag !== null && <span className="badge badge-normal font-mono" style={{ fontSize: '10.5px', whiteSpace: 'nowrap' }}>Flag {flag}</span>;
 
 interface QueryState {
   isLoading: boolean;

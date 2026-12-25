@@ -7,7 +7,7 @@ from httpx import AsyncClient
 from sqlalchemy import select
 
 from app.models import Attachment, SourceMailbox, User
-from app.modules.evidence_vault.router import vault_path
+from app.modules.evidence_vault.storage import vault_path
 from tests.conftest import TestSessionLocal, login_as
 
 ADMIN = "superadmin@opsdesk-test.com"

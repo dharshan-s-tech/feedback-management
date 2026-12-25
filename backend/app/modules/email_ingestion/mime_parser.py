@@ -8,11 +8,13 @@ from email.utils import getaddresses, parseaddr
 from html.parser import HTMLParser
 from typing import List
 
-from app.modules.email_ingestion.service import MAX_BODY, MAX_MESSAGE_ID, InboundEmail
+from app.modules.email_ingestion.service import MAX_BODY, MAX_MESSAGE_ID, InboundEmail, InboundFile
 from app.modules.email_ingestion.thread_tracker import parse_ticket_token
 
 _RECIPIENT_HEADERS = ("Delivered-To", "X-Original-To", "Envelope-To", "To", "Cc")
-_LOOP_HEADERS = ("Auto-Submitted", "X-Opsdesk-Application", "X-Auto-Response-Suppress", "Return-Path")
+_LOOP_HEADERS = ("Auto-Submitted", "X-Opsdesk-Application", "X-Auto-Response-Suppress", "Return-Path", "Precedence", "X-Autoreply", "X-Autorespond")
+_SENDER_HEADERS = ("Authentication-Results",)
+_MIN_INLINE_IMAGE_BYTES = 10 * 1024  # smaller pictures in the text are logos and tracking pixels
 
 
 class _TextExtractor(HTMLParser):
@@ -32,6 +34,8 @@ class _TextExtractor(HTMLParser):
     def handle_endtag(self, tag) -> None:
         if tag in self._HIDDEN and self._hidden:
             self._hidden -= 1
+        if tag in ("p", "div"):
+            self.parts.append("\n")
 
     def handle_data(self, data) -> None:
         if not self._hidden:
@@ -52,6 +56,23 @@ def _content(part: EmailMessage) -> str:
     except (LookupError, ValueError):  # unknown or wrong character set
         payload = part.get_payload(decode=True)
         return payload.decode("utf-8", "replace") if isinstance(payload, bytes) else ""
+
+
+def _files(msg: EmailMessage) -> List[InboundFile]:
+    """The attachments, and the larger pictures that were pasted into the text."""
+    attached = list(msg.iter_attachments()) if msg.is_multipart() else []
+    pasted = [p for p in msg.walk() if p.get_content_maintype() == "image" and not any(p is a for a in attached)]
+    files = []
+    for part in attached + pasted:
+        if part.get_content_maintype() == "multipart":
+            continue
+        content = part.get_payload(decode=True)
+        content = content if isinstance(content, bytes) else b""
+        if any(part is p for p in pasted) and len(content) < _MIN_INLINE_IMAGE_BYTES:
+            continue
+        name = part.get_filename() or f"{part.get_content_maintype()}.{part.get_content_subtype()}"
+        files.append(InboundFile(str(name)[:200], content))
+    return files
 
 
 def fallback_message_id(raw: bytes) -> str:
@@ -80,16 +101,15 @@ def parse_message(raw: bytes, mailbox_address: str) -> InboundEmail:
     text = _content(body_part) if body_part else ""
     if body_part and body_part.get_content_type() == "text/html":
         text = html_to_text(text)
-    names = [str(a.get_filename() or "unnamed file")[:120] for a in msg.iter_attachments()][:50]
-    note = f"\n\n[Attachments were not imported: {', '.join(names)}]" if names else ""
-
     from_name, from_email = parseaddr(str(msg.get("From", "")))
-    return InboundEmail(
+    mail = InboundEmail(
         message_id=message_id,
         from_email=from_email,
         from_name=from_name[:500] or None,
         to_email=recipient,
         subject=str(msg.get("Subject", ""))[:2000],
-        body_text=text.strip()[: MAX_BODY - len(note)] + note,
-        headers={name: str(msg[name]) for name in _LOOP_HEADERS if msg[name] is not None},
+        body_text=text.strip()[:MAX_BODY],
+        headers={name: str(msg[name]) for name in _LOOP_HEADERS + _SENDER_HEADERS if msg[name] is not None},
     )
+    mail.attach(_files(msg))
+    return mail

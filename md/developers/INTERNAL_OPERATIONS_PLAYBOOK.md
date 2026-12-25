@@ -54,4 +54,4 @@ Business Support acts as the operational bridge between external client SPOCs an
 
 - Click your name card in the bottom-left sidebar footer to open **Profile**.
 - Set your availability explicitly (`Available`, `On Break`, `Offline`, `On Leave`) and nominate a **Backup Assignee** when going on leave.
-- Switch between **Warm Beige (Light)** and **Espresso Dark** mode under **Security & Preferences**.
+- Switch between **Light Mode** and **Dark Mode** with the sun/moon button in the top bar, or under **Security & Preferences**.

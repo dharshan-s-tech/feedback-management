@@ -44,7 +44,7 @@ sequenceDiagram
     participant D as Developer Team
     participant API as FastAPI + ARQ Worker
 
-    C->>API: Send Feedback (Client-visible Project & Module)
+    C->>API: New Ticket (Client-visible Project & Module)
     API-->>BS: Audit Log + Outbound Module Email (To / CC)
     BS->>API: Review Observation, Write Technical Brief, Set Deadline & Owner
     Note over BS,D: Internal brief & bs_internal comments stay hidden from Client
@@ -90,5 +90,8 @@ Every workflow status (`workflow_statuses`) enforces deterministic operational r
    - Subaddressed aliases (`support+<project_or_token>@domain`) automatically match existing ticket threads (by ticket token, or by a ticket number in the subject when the sender is already involved) or create new tickets in the resolved project.
    - Replies are scrubbed of quoted chains before attaching comments.
    - A database lock on the `Message-ID` prevents duplicate ingestion, even when a gateway redelivers in parallel.
+   - The mail server's own checks (SPF, DKIM, DMARC) are read. Emails that fail them, emails from people who are not known here, and too many emails from one address wait under **Settings -> Activity & Email Log**, where staff **Accept** or **Discard** them. Known are people with an account, `INBOUND_APPROVED_DOMAINS`, and everybody whose earlier email became a ticket.
+   - Files in polled mailboxes pass the same type, size and virus checks as uploads. Files in emails of staff are not added, because clients see the files of a ticket.
+   - The sender gets a confirmation with the ticket number and is asked not to send passwords by email.
    - Unmatched mail goes to `INBOUND_DEFAULT_PROJECT_CODE`, or is refused when that is unset.
 3. **Delivery Ledger**: Outbound and inbound deliveries are recorded in `email_delivery_logs` with retry actions in **Settings -> Activity & Email Log**.

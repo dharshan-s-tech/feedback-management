@@ -210,7 +210,7 @@ export const PeopleAndTeamsPage: React.FC = () => {
                     <td><ProjectFlags flags={u.project_flags} codeOf={codeOf} /></td>
                     <td>{labelOf('seniorities', u.seniority)}</td>
                     <td>{u.reports_to_name || '—'}</td>
-                    <td><span className={`badge ${u.is_active ? 'badge-resolved' : u.pending_approval ? 'badge-high' : 'badge-medium'}`}>{stateOf(u)}</span></td>
+                    <td><span className={`badge ${u.is_active ? 'badge-resolved' : u.pending_approval ? 'badge-high' : 'badge-normal'}`}>{stateOf(u)}</span></td>
                     <td title={u.last_active_at ? new Date(u.last_active_at).toLocaleString() : undefined}>{u.last_active_at ? new Date(u.last_active_at).toLocaleDateString() : canManageUsers ? 'Not yet' : '—'}</td>
                     <td>{u.two_factor_enabled === null ? '—' : u.two_factor_enabled ? 'On' : 'Off'}</td>
                     <td className="font-mono">{u.active_tickets ?? '—'}</td>
@@ -253,7 +253,7 @@ export const PeopleAndTeamsPage: React.FC = () => {
                       <div style={{ fontWeight: 600 }}>{t.name}</div>
                       {t.description && <div style={{ fontSize: '11.5px', color: 'var(--text-subtle)' }}>{t.description}</div>}
                     </td>
-                    <td><span className="badge badge-medium">{labelOf('team_types', t.team_type)}</span></td>
+                    <td><span className="badge badge-normal">{labelOf('team_types', t.team_type)}</span></td>
                     <td><ProjectFlags flags={t.project_flags} codeOf={codeOf} /></td>
                     <td>{t.members.find((m) => m.user_id === t.lead_user_id)?.name || '—'}</td>
                     <td>{t.members.map((m) => m.name).join(', ') || '—'}</td>
@@ -306,7 +306,7 @@ export const PeopleAndTeamsPage: React.FC = () => {
 const ProjectFlags: React.FC<{ flags: number[]; codeOf: Map<number | null, string> }> = ({ flags, codeOf }) =>
   flags.length === 0 ? '—' : (
     <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
-      {flags.map((f) => <span key={f} className="badge badge-medium font-mono" style={{ fontSize: '10.5px', whiteSpace: 'nowrap' }}>#{f} {codeOf.get(f)}</span>)}
+      {flags.map((f) => <span key={f} className="badge badge-normal font-mono" style={{ fontSize: '10.5px', whiteSpace: 'nowrap' }}>#{f} {codeOf.get(f)}</span>)}
     </div>
   );
 
