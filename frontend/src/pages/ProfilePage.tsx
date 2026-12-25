@@ -17,6 +17,9 @@ import {
 } from 'lucide-react';
 import { apiFetch, ProjectItem, UserProfile } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
+import { PasswordRules } from '../components/PasswordRules';
+import { PermissionRow } from '../components/PermissionPicker';
+import { readable } from '../lib/text';
 import { usePasswordRule } from '../lib/authConfig';
 import { AVAILABILITY_COLORS } from '../lib/access';
 import { useOptions } from '../lib/options';
@@ -63,10 +66,15 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [savingPassword, setSavingPassword] = useState(false);
-  const { minLength, hint: passwordHint } = usePasswordRule();
+  const { minLength } = usePasswordRule();
   const [passwordFeedback, setPasswordFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const isClient = user.role.dashboard_archetype === 'client';
+  const permissionsQuery = useQuery({
+    queryKey: ['rbac-perms'],
+    queryFn: () => apiFetch<{ data: PermissionRow[] }>('/rbac/permissions'),
+    enabled: !isClient,
+  });
 
   const { data: usersRes } = useQuery({
     queryKey: ['rbac-users-profile-lookup'],
@@ -326,6 +334,7 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
         <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
           {profileFeedback && (
             <div
+              role={profileFeedback.type === 'ok' ? 'status' : 'alert'}
               className="ops-card profile-anim"
               style={{
                 padding: '10px 14px',
@@ -431,7 +440,7 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
 
               <div>
                 <label>
-                <span className="ops-label">User ID (for sign-in)</span>
+                <span className="ops-label">Username (for sign-in)</span>
                 <input
                   className="ops-input font-mono"
                   placeholder="3 to 64 characters"
@@ -577,11 +586,12 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
               <span>Change Password</span>
             </h2>
             <p style={{ fontSize: '13px', color: 'var(--text-subtle)', margin: '4px 0 18px' }}>
-              New password: {passwordHint}. Other devices will be signed out.
+              Your other devices will be signed out.
             </p>
 
             {passwordFeedback && (
               <div
+              role={passwordFeedback.type === 'ok' ? 'status' : 'alert'}
                 style={{
                   padding: '9px 12px',
                   borderRadius: 'var(--radius-md)',
@@ -624,6 +634,7 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
                   required
                 />
                 </label>
+                <PasswordRules value={newPassword} />
               </div>
               <div>
                 <label>
@@ -662,6 +673,7 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
 
               {profileFeedback && (
                 <div
+              role={profileFeedback.type === 'ok' ? 'status' : 'alert'}
                   style={{
                     padding: '9px 12px',
                     borderRadius: 'var(--radius-md)',
@@ -763,23 +775,23 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
           >
             {/* Role & Hierarchy */}
             <div className="ops-card profile-anim">
-              <h2 style={{ fontSize: '15px', fontWeight: 700, marginBottom: '10px' }}>Role & Reporting Hierarchy</h2>
+              <h2 style={{ fontSize: '15px', fontWeight: 700, marginBottom: '10px' }}>Role & Reporting</h2>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '13px' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <span style={{ color: 'var(--text-subtle)' }}>Assigned Role</span>
                   <strong>{user.role.name}</strong>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span style={{ color: 'var(--text-subtle)' }}>Dashboard</span>
+                  <span style={{ color: 'var(--text-subtle)' }}>Account Type</span>
                   <span>{labelOf('archetypes', user.role.dashboard_archetype)}</span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span style={{ color: 'var(--text-subtle)' }}>Hierarchy Rank</span>
+                  <span style={{ color: 'var(--text-subtle)' }} title="A higher level can manage lower levels">Access Level</span>
                   <span className="font-mono">{user.role.hierarchy_rank}</span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <span style={{ color: 'var(--text-subtle)' }}>Reports To</span>
-                  <span>{user.reports_to_name || 'Top-level / Unassigned'}</span>
+                  <span>{user.reports_to_name || 'Nobody'}</span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <span style={{ color: 'var(--text-subtle)' }}>Backup Assignee</span>
@@ -870,13 +882,13 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
           {!isClient && (
           <div className="ops-card profile-anim">
             <h2 style={{ fontSize: '15px', fontWeight: 700, marginBottom: '8px' }}>
-              Effective Permissions ({user.permissions.length})
+              What You Can Do ({user.permissions.length})
             </h2>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
               {user.permissions.map((perm) => (
                 <span
                   key={perm}
-                  className="font-mono"
+                  title={`Technical ID: ${perm}`}
                   style={{
                     fontSize: '11px',
                     padding: '3px 8px',
@@ -886,7 +898,7 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
                     color: 'var(--text-muted)',
                   }}
                 >
-                  {perm}
+                  {permissionsQuery.data?.data.find((p) => p.key === perm)?.description ?? readable(perm.replace(':', ' '))}
                 </span>
               ))}
             </div>

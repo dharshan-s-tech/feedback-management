@@ -146,6 +146,7 @@ async def test_member_removal_respects_rank(client):
 async def test_archived_taxonomy_and_departed_default_assignee(client):
     await login_as(client, "superadmin@opsdesk-test.com")
     proj, dev = await project(client, "EXTA"), await make_user("junior_dev")
+    assert (await client.post(f"/projects/{proj['id']}/members", json={"user_id": str(dev.id)})).status_code < 300
     name = f"M{uuid.uuid4().hex[:6]}"
     res = await client.post(f"/projects/{proj['id']}/modules", json={"name": name, "default_assignee_id": str(dev.id)})
     assert res.status_code == 201, res.text

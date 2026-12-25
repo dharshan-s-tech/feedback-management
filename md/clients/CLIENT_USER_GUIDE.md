@@ -7,16 +7,16 @@ Welcome to **Opsdesk** (powered by IITM Pravartak). This guide explains how clie
 ## 1. Signing In & Self-Registration
 
 1. Visit the Opsdesk address your organization gave you.
-2. **New Clients**: Click **Register** -> choose **Client**, enter your Name, optional User ID, Email, and Password. You may have to confirm your email address, and an administrator may have to approve the account.
+2. **New Clients**: Click **Register** -> choose **Client**, enter your Name, optional username, Email, and Password. You may have to confirm your email address, and an administrator may have to approve the account.
    - *Note*: After registration, your Project Admin or Business Support SPOC will link your account to your assigned project(s).
-3. **Returning Clients**: Sign in with either your **Work Email** or your **User ID** plus password, and your authenticator code if you use two-factor sign-in.
+3. **Returning Clients**: Sign in with either your **Work Email** or your **username** plus password, and your authenticator code if you use two-factor sign-in.
 
 ---
 
 ## 2. Dashboard & Raising Feedback (`/client`)
 
 - Your **Dashboard** displays all products/projects assigned to you, open vs. resolved counts, and your 10 most recent observations.
-- Click **+ Submit Feedback** (top right) or **+ Raise Feedback** on a project card:
+- Click **+ Send Feedback** (top right) or **+ Send Feedback** on a project card:
   1. Select your **Project**.
   2. Pick the relevant **Module** and **Category** (custom tailored to your project).
   3. Choose **Severity** (`low`, `medium`, `high`, `critical`).
@@ -50,3 +50,8 @@ Click your name card at the bottom-left of the sidebar to open **Profile**:
 - Update your **Full Name**, **Phone / Contact Handle**, **Timezone**, and **Availability** (`Available`, `On Break`, `Offline`, `On Leave`).
 - Switch between **Warm Beige (Light)** and **Espresso Dark** mode under **Security & Preferences**.
 - Update your password anytime under **Security & Preferences**.
+
+## 5. News and Closed Tickets
+
+- **What changed since your last visit** on the dashboard lists new replies and status changes. Click an entry to open the ticket, or **Mark all as read** to empty the list.
+- Is a closed ticket not solved after all? Open it, click **Reopen** and tell us what is still wrong.

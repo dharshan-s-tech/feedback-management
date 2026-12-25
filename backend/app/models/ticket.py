@@ -67,9 +67,11 @@ class Ticket(Base):
     sla_minutes: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     sla_due_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     sla_breached_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # When the owner and the team lead were told that the ticket is late; once per time limit
+    sla_alerted_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     raised_by_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
     )
     raised_by_name: Mapped[str] = mapped_column(String(120), nullable=False, default="Client")
     assigned_team_id: Mapped[Optional[uuid.UUID]] = mapped_column(
@@ -83,6 +85,10 @@ class Ticket(Base):
     status_changed_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+    # Last time staff changed something the client can see
+    client_updated_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Set when the client reopens the ticket, until staff move it on
+    reopened_by_client: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     aging_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
     is_deleted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
@@ -128,6 +134,16 @@ class TicketComment(Base):
     )
 
     ticket: Mapped["Ticket"] = relationship("Ticket", back_populates="comments")
+
+
+class QuickReply(Base):
+    """A reusable text for status updates to clients."""
+
+    __tablename__ = "quick_replies"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    title: Mapped[str] = mapped_column(String(80), unique=True, nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
 
 
 class MeetingNote(Base):
@@ -215,7 +231,7 @@ class EmailDeliveryLog(Base):
     error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     created_at: Mapped[datetime.datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
+        DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
     )
 
 

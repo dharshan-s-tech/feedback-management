@@ -39,10 +39,9 @@ async def list_audit_logs(
         parsed_serials: List[int] = []
         for token in ids.split(","):
             tok = token.strip().lstrip("#")
-            if tok.isdigit():
+            if tok.isdecimal() and len(tok) <= 9:
                 parsed_serials.append(int(tok))
-        if parsed_serials:
-            stmt = stmt.where(AuditLog.ticket_serial_no.in_(parsed_serials))
+        stmt = stmt.where(AuditLog.ticket_serial_no.in_(parsed_serials))
 
     if project_id:
         stmt = stmt.where(AuditLog.project_id == project_id)
@@ -55,13 +54,13 @@ async def list_audit_logs(
     if date_to:
         stmt = stmt.where(func.date(AuditLog.created_at) <= date_to)
     if search:
-        q = f"%{search.strip()}%"
+        q = search.strip()
         stmt = stmt.where(
             or_(
-                AuditLog.actor_name.ilike(q),
-                AuditLog.what_changed.ilike(q),
-                AuditLog.action.ilike(q),
-                AuditLog.module_name.ilike(q),
+                AuditLog.actor_name.icontains(q, autoescape=True),
+                AuditLog.what_changed.icontains(q, autoescape=True),
+                AuditLog.action.icontains(q, autoescape=True),
+                AuditLog.module_name.icontains(q, autoescape=True),
             )
         )
 
@@ -142,7 +141,7 @@ async def recover_deleted_ticket(
         project_id=ticket.project_id,
         ticket_id=ticket.id,
         ticket_serial_no=ticket.serial_no,
-        what_changed=f"Recovered soft-deleted ticket #{ticket.ticket_number}",
+        what_changed=f"Restored deleted ticket #{ticket.ticket_number}",
     )
     await db.commit()
     return {"status": "success", "ticket_number": ticket.ticket_number}

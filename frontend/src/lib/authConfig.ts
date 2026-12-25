@@ -19,6 +19,7 @@ export const usePasswordRule = () => {
   const { data } = useAuthConfig();
   return {
     minLength: data?.password_min_length,
-    hint: data ? `min ${data.password_min_length} characters, at least ${data.password_min_distinct} different` : '',
+    minDistinct: data?.password_min_distinct,
+    hint: data ? `at least ${data.password_min_length} characters, ${data.password_min_distinct} of them different` : '',
   };
 };

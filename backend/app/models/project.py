@@ -159,6 +159,7 @@ class WorkflowStatus(Base):
     name: Mapped[str] = mapped_column(String(80), nullable=False)
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     client_label: Mapped[str] = mapped_column(String(80), nullable=False, default="In Progress")
+    tone: Mapped[str] = mapped_column(String(16), nullable=False, default="info", server_default="info")
     is_closed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     is_aging: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     requires_deadline: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

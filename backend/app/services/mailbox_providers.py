@@ -44,7 +44,7 @@ def _catalogue() -> Dict[str, MailboxProvider]:
     providers = [
         MailboxProvider(
             key="imap",
-            label="IMAP over SSL (password)",
+            label="Other email provider (IMAP)",
             polled=True,
             help="Any mail server that accepts a user name and password. Use an app password where possible.",
             fields=(
@@ -57,9 +57,9 @@ def _catalogue() -> Dict[str, MailboxProvider]:
         ),
         MailboxProvider(
             key="gmail_oauth",
-            label="Google Workspace / Gmail (OAuth)",
+            label="Google / Gmail",
             polled=True,
-            help="Needs an OAuth client and a refresh token with the scope https://mail.google.com/.",
+            help="Set up by your IT team. Needs an OAuth client and a refresh token with the scope https://mail.google.com/.",
             fields=(
                 ConnectionField("client_id", "Client ID", pattern=_PLAIN),
                 ConnectionField("client_secret", "Client secret", secret=True, pattern=_PLAIN),
@@ -69,9 +69,9 @@ def _catalogue() -> Dict[str, MailboxProvider]:
         ),
         MailboxProvider(
             key="ms_graph",
-            label="Microsoft 365 (OAuth)",
+            label="Microsoft 365 / Outlook",
             polled=True,
-            help="Needs an Entra app registration with the application permission IMAP.AccessAsApp and access to this mailbox.",
+            help="Set up by your IT team. Needs an Entra app registration with the application permission IMAP.AccessAsApp and access to this mailbox.",
             fields=(
                 ConnectionField("tenant_id", "Tenant ID", pattern=_HOST),
                 ConnectionField("client_id", "Client ID", pattern=_PLAIN),
@@ -81,7 +81,7 @@ def _catalogue() -> Dict[str, MailboxProvider]:
         ),
         MailboxProvider(
             key="webhook",
-            label="Mail gateway (signed webhook)",
+            label="Mail gateway (sends emails to Opsdesk)",
             polled=False,
             help="Your mail gateway sends messages to Opsdesk. Nothing is fetched.",
         ),

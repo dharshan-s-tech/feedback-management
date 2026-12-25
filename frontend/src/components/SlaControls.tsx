@@ -13,20 +13,20 @@ export const SlaBadge: React.FC<{ sla?: TicketSla | null; isClosed: boolean }> =
   const now = useLiveNow(Boolean(sla?.enabled) && !isClosed);
   if (!sla?.enabled || !sla.due_at) return null;
   if (isClosed) {
-    return <span className={`badge ${sla.is_breached ? 'badge-breached' : 'badge-resolved'}`}>{sla.is_breached ? 'CLOSED LATE' : 'SLA MET'}</span>;
+    return <span className={`badge ${sla.is_breached ? 'badge-breached' : 'badge-resolved'}`}>{sla.is_breached ? 'CLOSED LATE' : 'CLOSED IN TIME'}</span>;
   }
   const left = Math.floor((new Date(sla.due_at).getTime() - now) / 1000);
   const Icon = left > 0 ? Clock : AlertOctagon;
   return (
-    <span className={`badge ${left > 0 ? 'badge-sla-active' : 'badge-breached'}`} title={`SLA timer: ${formatMinutes(sla.minutes)}`} style={{ whiteSpace: 'nowrap' }}>
-      <Icon size={11} /> {left > 0 ? `SLA ${formatSeconds(left)}` : `BREACHED +${formatSeconds(-left)}`}
+    <span className={`badge ${left > 0 ? 'badge-sla-active' : 'badge-breached'}`} title={`Time limit (SLA): ${formatMinutes(sla.minutes)}`} style={{ whiteSpace: 'nowrap' }}>
+      <Icon size={11} /> {left > 0 ? `${formatSeconds(left)} left` : `LATE +${formatSeconds(-left)}`}
     </span>
   );
 };
 
 /** Shown on project cards. */
 export const BreachedCount: React.FC<{ count: number }> = ({ count }) =>
-  count > 0 && <span className="badge badge-breached">{count} BREACHED</span>;
+  count > 0 && <span className="badge badge-breached">{count} LATE</span>;
 
 /** A duration in days, hours or minutes. Changing the unit never changes the duration. */
 export const DurationInput: React.FC<{
@@ -83,12 +83,12 @@ export const SlaTimersModal: React.FC<{ project: Pick<ProjectItem, 'id' | 'name'
     });
 
   return (
-    <FormModal title={`SLA Timers: ${project.name}`} onClose={onClose} onSubmit={save} submitting={submitting} error={error} submitLabel="Save Timers">
-      <p style={{ color: 'var(--text-subtle)' }}>How long a ticket may stay open. New tickets with an SLA timer use these times; running timers do not change.</p>
+    <FormModal title={`Time Limits (SLA): ${project.name}`} onClose={onClose} onSubmit={save} submitting={submitting} error={error} submitLabel="Save Time Limits">
+      <p style={{ color: 'var(--text-subtle)' }}>How long a ticket may stay open. New tickets with a time limit use these times; tickets that already have one do not change.</p>
       {choices('severities').map((s) => (
         <div key={s.value} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
           <span className={`badge badge-${s.value}`}>{s.label}</span>
-          <DurationInput label={`${s.label} timer`} minutes={timers[s.value] ?? null} onChange={(minutes) => setTimers((prev) => ({ ...prev, [s.value]: minutes }))} />
+          <DurationInput label={`${s.label} time limit`} minutes={timers[s.value] ?? null} onChange={(minutes) => setTimers((prev) => ({ ...prev, [s.value]: minutes }))} />
         </div>
       ))}
     </FormModal>
@@ -127,10 +127,10 @@ export const SlaAlerts: React.FC<{ projectId?: string; onSelectTicket: (id: stri
   });
   if (!data?.total) return null;
   return (
-    <div role="status" className="sla-alert-banner" style={{ marginBottom: '16px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+    <div className="sla-alert-banner" style={{ marginBottom: '16px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 700, fontSize: '13.5px' }}>
         <AlertOctagon size={16} />
-        <span>{data.total === 1 ? '1 open ticket is' : `${data.total} open tickets are`} past the SLA time</span>
+        <span role="status">{data.total === 1 ? '1 open ticket is' : `${data.total} open tickets are`} past the time limit</span>
       </div>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
         {data.alerts.map((a) => (

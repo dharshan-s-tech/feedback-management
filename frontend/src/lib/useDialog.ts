@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { useModalEntrance } from './motion';
 
 const FOCUSABLE = 'a[href], button, input, select, textarea, summary, [tabindex]:not([tabindex="-1"])';
@@ -52,3 +52,8 @@ export function useDialog(onClose: () => void) {
 
   return ref;
 }
+
+/** For the overlay: closes on a press outside the box, but not when a text selection ends there. */
+export const closeOnBackdrop = (onClose: () => void) => (e: React.MouseEvent) => {
+  if (e.target === e.currentTarget) onClose();
+};

@@ -19,10 +19,12 @@ from app.core.deps import (
     get_effective_role_and_permissions,
     has_any,
     require_permission,
+    staff_with_access,
     validate_assignee,
     validate_team,
 )
-from app.core.options import PROJECT_STATUSES, SEVERITIES, SPACE_TYPES, TAXONOMY_VISIBILITIES, one_of
+from app.core.options import PROJECT_STATUSES, SEVERITIES, SPACE_TYPES, STATUS_TONES, TAXONOMY_VISIBILITIES, field_names, one_of
+from app.core.sanitizer import Trimmed
 from app.db.session import get_db
 from app.models import (
     Attachment,
@@ -45,7 +47,7 @@ from app.modules.evidence_vault.router import vault_path
 from app.services import sla_service
 from app.services.audit_service import record_audit
 from app.services.project_flag_service import sync_project_flag_sequence, sync_project_flags
-from app.services.ticket_service import FIELD_PERMISSIONS
+from app.services.ticket_service import FIELD_PERMISSIONS, find_waiting_status, needs_review, writable_visibilities
 
 logger = logging.getLogger("opsdesk.projects")
 
@@ -53,11 +55,13 @@ router = APIRouter(tags=["Spaces, Projects, Taxonomies & Statuses"])
 
 
 MAX_PROJECT_FLAG = 999_999
+# Compared for the activity log when a project is saved
+PROJECT_FIELDS = ("name", "client_org_name", "description", "status", "health_summary", "project_flag", "custom_settings")
 
 
 class ProjectCreate(BaseModel):
-    code: str = Field(..., min_length=2, max_length=20, pattern=r"^\s*[A-Za-z0-9][A-Za-z0-9_-]*\s*$")
-    name: str = Field(..., min_length=2, max_length=140)
+    code: Trimmed = Field(..., min_length=2, max_length=20, pattern=r"^\s*[A-Za-z0-9][A-Za-z0-9_-]*\s*$")
+    name: Trimmed = Field(..., min_length=2, max_length=140)
     space_type: str = Field("external", pattern=one_of(SPACE_TYPES))
     client_org_name: Optional[str] = Field(None, max_length=140)
     description: Optional[str] = None
@@ -70,7 +74,7 @@ class ProjectCreate(BaseModel):
 
 
 class ProjectUpdate(BaseModel):
-    name: Optional[str] = Field(None, min_length=2, max_length=140)
+    name: Optional[Trimmed] = Field(None, min_length=2, max_length=140)
     client_org_name: Optional[str] = Field(None, max_length=140)
     description: Optional[str] = None
     status: Optional[str] = Field(None, pattern=one_of(PROJECT_STATUSES))
@@ -90,7 +94,7 @@ class AssignTeamPayload(BaseModel):
 
 
 class ModuleCreate(BaseModel):
-    name: str = Field(..., min_length=2, max_length=120)
+    name: Trimmed = Field(..., min_length=2, max_length=120)
     description: Optional[str] = None
     visibility: str = Field("all", pattern=one_of(TAXONOMY_VISIBILITIES))
     default_team_id: Optional[uuid.UUID] = None
@@ -101,7 +105,7 @@ class ModuleCreate(BaseModel):
 
 
 class ModuleUpdate(BaseModel):
-    name: Optional[str] = Field(None, min_length=2, max_length=120)
+    name: Optional[Trimmed] = Field(None, min_length=2, max_length=120)
     description: Optional[str] = None
     visibility: Optional[str] = Field(None, pattern=one_of(TAXONOMY_VISIBILITIES))
     default_team_id: Optional[uuid.UUID] = None
@@ -112,7 +116,7 @@ class ModuleUpdate(BaseModel):
 
 
 class CategoryCreate(BaseModel):
-    name: str = Field(..., min_length=2, max_length=120)
+    name: Trimmed = Field(..., min_length=2, max_length=120)
     description: Optional[str] = None
     visibility: str = Field("all", pattern=one_of(TAXONOMY_VISIBILITIES))
     default_severity: str = Field("medium", pattern=one_of(SEVERITIES))
@@ -120,7 +124,7 @@ class CategoryCreate(BaseModel):
 
 
 class CategoryUpdate(BaseModel):
-    name: Optional[str] = Field(None, min_length=2, max_length=120)
+    name: Optional[Trimmed] = Field(None, min_length=2, max_length=120)
     description: Optional[str] = None
     visibility: Optional[str] = Field(None, pattern=one_of(TAXONOMY_VISIBILITIES))
     default_severity: Optional[str] = Field(None, pattern=one_of(SEVERITIES))
@@ -130,9 +134,10 @@ class CategoryUpdate(BaseModel):
 
 class StatusCreate(BaseModel):
     project_id: Optional[uuid.UUID] = None
-    name: str = Field(..., min_length=2, max_length=80)
+    name: Trimmed = Field(..., min_length=2, max_length=80)
     description: Optional[str] = None
-    client_label: str = Field("In Progress", min_length=1, max_length=80)
+    client_label: Trimmed = Field("In Progress", min_length=1, max_length=80)
+    tone: str = Field("info", pattern=one_of(STATUS_TONES))
     is_closed: bool = False
     is_aging: bool = True
     requires_deadline: bool = False
@@ -144,9 +149,10 @@ class StatusCreate(BaseModel):
 
 
 class StatusUpdate(BaseModel):
-    name: Optional[str] = Field(None, min_length=2, max_length=80)
+    name: Optional[Trimmed] = Field(None, min_length=2, max_length=80)
     description: Optional[str] = None
-    client_label: Optional[str] = Field(None, min_length=1, max_length=80)
+    client_label: Optional[Trimmed] = Field(None, min_length=1, max_length=80)
+    tone: Optional[str] = Field(None, pattern=one_of(STATUS_TONES))
     is_closed: Optional[bool] = None
     is_aging: Optional[bool] = None
     requires_deadline: Optional[bool] = None
@@ -159,7 +165,22 @@ class StatusUpdate(BaseModel):
 
 
 def _unique_names(names: List[str]) -> List[str]:
-    return list(dict.fromkeys(n.strip()[:120] for n in names if n.strip()))
+    """The first spelling wins: "Login" and "login" are one name."""
+    unique: Dict[str, str] = {}
+    for name in names:
+        if name.strip():
+            unique.setdefault(name.strip()[:120].lower(), name.strip()[:120])
+    return list(unique.values())
+
+
+async def _ensure_unique_taxonomy_name(
+    db: AsyncSession, model: Any, label: str, project_id: uuid.UUID, name: str, ignore_id: Optional[uuid.UUID] = None
+) -> None:
+    stmt = select(model.id).where(model.project_id == project_id, func.lower(model.name) == name.strip().lower())
+    if ignore_id:
+        stmt = stmt.where(model.id != ignore_id)
+    if (await db.execute(stmt.limit(1))).first():
+        raise HTTPException(status_code=400, detail=f"{label} '{name.strip()}' already exists in this project")
 
 
 async def _get_project_or_404(db: AsyncSession, project_id: uuid.UUID) -> Project:
@@ -208,9 +229,7 @@ async def _ticket_stats(
 ) -> Dict[uuid.UUID, Dict[str, int]]:
     """Ticket counts per project. Clients only count what they can see, and never learn about blockers."""
     is_open = WorkflowStatus.is_closed.is_(False)
-    untranslated = (
-        is_open & (func.coalesce(Ticket.bs_translated_brief, "") == "") & (Ticket.raised_by_perspective == "client")
-    )
+    untranslated = is_open & needs_review()
     stmt = (
         select(
             Ticket.project_id,
@@ -358,7 +377,7 @@ async def create_project(
         entity_type="project",
         entity_id=str(proj.id),
         project_id=proj.id,
-        what_changed=f"Created {proj.space_type} project '{proj.name}' ({proj.code}, flag {proj.project_flag})",
+        what_changed=f"Created project '{proj.name}' ({SPACE_TYPES[proj.space_type]}, {proj.code}, flag {proj.project_flag})",
     )
     await db.commit()
     return {"status": "success", "project": {"id": str(proj.id), "project_flag": proj.project_flag, "code": proj.code, "slug": proj.slug, "name": proj.name}}
@@ -372,7 +391,13 @@ async def get_project(
 ):
     """One project with its counts, teams and latest meetings. Accepts the project's ID or its slug."""
     proj = await _get_project_by_ref(db, project_ref)
-    role, perms = await check_project_permission(db, user, proj)
+    try:
+        role, perms = await check_project_permission(db, user, proj)
+    except HTTPException as exc:
+        if user.role.dashboard_archetype != "client":
+            raise
+        # Names can be guessed: a client must not learn which other projects exist
+        raise HTTPException(status_code=404, detail="Project not found") from exc
     is_client = role.dashboard_archetype == "client"
 
     meetings: Iterable[MeetingNote] = []
@@ -416,6 +441,7 @@ async def update_project(
     proj = await _get_project_or_404(db, project_id)
     await check_project_permission(db, user, proj, "project:configure")
 
+    before = {key: getattr(proj, key) for key in PROJECT_FIELDS}
     if payload.name is not None:
         if slugify_project_name(payload.name) != slugify_project_name(proj.name):
             proj.slug = await _unique_slug(db, payload.name, proj.id)
@@ -446,7 +472,7 @@ async def update_project(
         entity_type="project",
         entity_id=str(proj.id),
         project_id=proj.id,
-        what_changed=f"Updated project '{proj.name}' ({', '.join(sorted(payload.model_fields_set)) or 'no fields'})",
+        what_changed=f"Updated project '{proj.name}' ({field_names(k for k in PROJECT_FIELDS if getattr(proj, k) != before[k]) or 'no changes'})",
     )
     await db.commit()
     return {"status": "success", "project": {"id": str(proj.id), "project_flag": proj.project_flag, "slug": proj.slug}}
@@ -555,6 +581,7 @@ async def remove_team_from_project(
     )
     pt = res.scalar_one_or_none()
     if pt:
+        team_name = (await db.execute(select(Team.name).where(Team.id == team_id))).scalar_one()
         await db.delete(pt)
         await sync_project_flags(db)
         await record_audit(
@@ -564,7 +591,7 @@ async def remove_team_from_project(
             entity_type="project",
             entity_id=str(proj.id),
             project_id=proj.id,
-            what_changed=f"Removed team {team_id} from project '{proj.name}'",
+            what_changed=f"Removed team '{team_name}' from project '{proj.name}'",
         )
         await db.commit()
     return {"status": "success"}
@@ -579,7 +606,7 @@ async def list_project_members(
     proj = await _get_project_or_404(db, project_id)
     role, _ = await check_project_permission(db, user, proj)
     if role.dashboard_archetype == "client":
-        raise HTTPException(status_code=403, detail="Project roster is internal")
+        raise HTTPException(status_code=403, detail="Only staff can see who works on a project")
 
     mem_rows = (
         await db.execute(
@@ -657,7 +684,7 @@ async def assign_member_to_project(
     if target.role.dashboard_archetype == "client" and proj.space_type != "external":
         raise HTTPException(
             status_code=400,
-            detail="Client accounts cannot be assigned to internal space projects",
+            detail="Clients cannot be added to internal projects",
         )
 
     assert_hierarchy_authority(user, target.role.hierarchy_rank, target)
@@ -739,7 +766,7 @@ async def remove_member_from_project(
             entity_type="project",
             entity_id=str(proj.id),
             project_id=proj.id,
-            what_changed=f"Unassigned user {user_id} from '{proj.name}'",
+            what_changed=f"Removed {target.name} from '{proj.name}'",
         )
         await db.commit()
     return {"status": "success"}
@@ -760,7 +787,8 @@ async def list_project_modules(
     stmt = select(ProjectModule).where(ProjectModule.project_id == proj.id)
     if not include_archived:
         stmt = stmt.where(ProjectModule.status == "active")
-    if role.dashboard_archetype == "client":
+    is_client = role.dashboard_archetype == "client"
+    if is_client:
         stmt = stmt.where(ProjectModule.visibility == "all")
     stmt = stmt.order_by(ProjectModule.sort_order.asc(), ProjectModule.name.asc())
     mods = (await db.execute(stmt)).scalars().all()
@@ -772,8 +800,8 @@ async def list_project_modules(
                 "name": m.name,
                 "description": m.description,
                 "visibility": m.visibility,
-                "default_team_id": str(m.default_team_id) if m.default_team_id else None,
-                "default_assignee_id": str(m.default_assignee_id) if m.default_assignee_id else None,
+                "default_team_id": str(m.default_team_id) if m.default_team_id and not is_client else None,
+                "default_assignee_id": str(m.default_assignee_id) if m.default_assignee_id and not is_client else None,
                 "detail_label": m.detail_label,
                 "sort_order": m.sort_order,
                 "status": m.status,
@@ -796,18 +824,9 @@ async def create_project_module(
     if payload.default_team_id:
         await validate_team(db, payload.default_team_id)
     if payload.default_assignee_id:
-        await validate_assignee(db, payload.default_assignee_id)
+        await validate_assignee(db, payload.default_assignee_id, proj)
 
-    dup = (
-        await db.execute(
-            select(ProjectModule).where(
-                ProjectModule.project_id == proj.id,
-                ProjectModule.name == payload.name.strip(),
-            )
-        )
-    ).scalar_one_or_none()
-    if dup:
-        raise HTTPException(status_code=400, detail=f"Module '{payload.name}' already exists in this project")
+    await _ensure_unique_taxonomy_name(db, ProjectModule, "Module", proj.id, payload.name)
 
     mod = ProjectModule(
         project_id=proj.id,
@@ -829,7 +848,7 @@ async def create_project_module(
         entity_id=str(mod.id),
         project_id=proj.id,
         module_name=mod.name,
-        what_changed=f"Added exclusive module '{mod.name}' to '{proj.name}'",
+        what_changed=f"Added module '{mod.name}' to '{proj.name}'",
     )
     await db.commit()
     return {"status": "success", "module_id": str(mod.id)}
@@ -848,7 +867,7 @@ async def update_project_module(
     if payload.default_team_id:
         await validate_team(db, payload.default_team_id)
     if payload.default_assignee_id:
-        await validate_assignee(db, payload.default_assignee_id)
+        await validate_assignee(db, payload.default_assignee_id, proj)
 
     mod = (
         await db.execute(
@@ -858,7 +877,8 @@ async def update_project_module(
     if not mod:
         raise HTTPException(status_code=404, detail="Module not found")
 
-    if payload.name is not None:
+    if payload.name is not None and payload.name.strip() != mod.name:
+        await _ensure_unique_taxonomy_name(db, ProjectModule, "Module", proj.id, payload.name, mod.id)
         mod.name = payload.name.strip()
     # These can be cleared again by sending null
     for field in ("description", "default_team_id", "default_assignee_id"):
@@ -881,7 +901,7 @@ async def update_project_module(
         entity_id=str(mod.id),
         project_id=proj.id,
         module_name=mod.name,
-        what_changed=f"Updated module '{mod.name}' ({mod.status})",
+        what_changed=f"Updated module '{mod.name}' ({'active' if mod.status == 'active' else 'archived'})",
     )
     await db.commit()
     return {"status": "success"}
@@ -963,16 +983,7 @@ async def create_project_category(
     proj = await _get_project_or_404(db, project_id)
     await check_project_permission(db, user, proj, "taxonomy:manage")
 
-    dup = (
-        await db.execute(
-            select(ProjectCategory).where(
-                ProjectCategory.project_id == proj.id,
-                ProjectCategory.name == payload.name.strip(),
-            )
-        )
-    ).scalar_one_or_none()
-    if dup:
-        raise HTTPException(status_code=400, detail=f"Category '{payload.name}' already exists in this project")
+    await _ensure_unique_taxonomy_name(db, ProjectCategory, "Category", proj.id, payload.name)
 
     cat = ProjectCategory(
         project_id=proj.id,
@@ -991,7 +1002,7 @@ async def create_project_category(
         entity_type="project_category",
         entity_id=str(cat.id),
         project_id=proj.id,
-        what_changed=f"Added exclusive category '{cat.name}' to '{proj.name}'",
+        what_changed=f"Added category '{cat.name}' to '{proj.name}'",
     )
     await db.commit()
     return {"status": "success", "category_id": str(cat.id)}
@@ -1016,7 +1027,8 @@ async def update_project_category(
     if not cat:
         raise HTTPException(status_code=404, detail="Category not found")
 
-    if payload.name is not None:
+    if payload.name is not None and payload.name.strip() != cat.name:
+        await _ensure_unique_taxonomy_name(db, ProjectCategory, "Category", proj.id, payload.name, cat.id)
         cat.name = payload.name.strip()
     if payload.description is not None:
         cat.description = payload.description
@@ -1083,6 +1095,7 @@ def _serialize_status(s: WorkflowStatus, is_client: bool = False) -> Dict[str, A
             "project_id": str(s.project_id) if s.project_id else None,
             "name": s.client_label,
             "client_label": s.client_label,
+            "tone": s.tone,
             "is_closed": s.is_closed,
             "sort_order": s.sort_order,
             "status": s.status,
@@ -1093,6 +1106,7 @@ def _serialize_status(s: WorkflowStatus, is_client: bool = False) -> Dict[str, A
         "name": s.name,
         "description": s.description,
         "client_label": s.client_label,
+        "tone": s.tone,
         "is_closed": s.is_closed,
         "is_aging": s.is_aging,
         "requires_deadline": s.requires_deadline,
@@ -1137,6 +1151,21 @@ async def list_workflow_statuses(
     return {"data": _serialize_statuses(rows, is_client)}
 
 
+async def _ensure_unique_status_name(
+    db: AsyncSession, name: str, project_id: Optional[uuid.UUID], ignore_id: Optional[uuid.UUID] = None
+) -> None:
+    """Two active statuses with one name cannot be told apart in the lists of the interface."""
+    stmt = select(WorkflowStatus.id).where(
+        func.lower(WorkflowStatus.name) == name.strip().lower(),
+        WorkflowStatus.status == "active",
+        or_(WorkflowStatus.project_id.is_(None), WorkflowStatus.project_id == project_id),
+    )
+    if ignore_id:
+        stmt = stmt.where(WorkflowStatus.id != ignore_id)
+    if (await db.execute(stmt.limit(1))).first():
+        raise HTTPException(status_code=400, detail=f"There is already an active status named '{name.strip()}'")
+
+
 @router.post("/statuses", status_code=status.HTTP_201_CREATED)
 async def create_workflow_status(
     payload: StatusCreate,
@@ -1145,6 +1174,7 @@ async def create_workflow_status(
 ):
     if payload.project_id:
         await check_project_permission(db, actor, await _get_project_or_404(db, payload.project_id))
+    await _ensure_unique_status_name(db, payload.name, payload.project_id)
     ws = WorkflowStatus(**payload.model_dump())
     db.add(ws)
     await db.flush()
@@ -1155,10 +1185,41 @@ async def create_workflow_status(
         entity_type="workflow_status",
         entity_id=str(ws.id),
         project_id=ws.project_id,
-        what_changed=f"Created workflow status '{ws.name}' (closed={ws.is_closed}, aging={ws.is_aging})",
+        what_changed=f"Created workflow status '{ws.name}' ({'closed' if ws.is_closed else 'open'})",
     )
     await db.commit()
     return {"status": "success", "workflow_status": _serialize_status(ws)}
+
+
+async def _assert_status_not_needed(db: AsyncSession, ws: WorkflowStatus) -> None:
+    """Before a status is deleted, archived or marked as closed: automation and new tickets may rely on it."""
+    in_scope = [WorkflowStatus.project_id == ws.project_id] if ws.project_id else []
+    follower = (
+        await db.execute(
+            select(WorkflowStatus.name)
+            .where(WorkflowStatus.auto_target_status_name == ws.name, WorkflowStatus.id != ws.id, *in_scope)
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if follower:
+        raise HTTPException(status_code=400, detail=f"Tickets move here automatically from '{follower}'")
+    await _assert_open_status_remains(db, ws)
+
+
+async def _assert_open_status_remains(db: AsyncSession, ws: WorkflowStatus) -> None:
+    if ws.project_id is None and ws.status == "active" and not ws.is_closed:
+        others = (
+            await db.execute(
+                select(func.count(WorkflowStatus.id)).where(
+                    WorkflowStatus.project_id.is_(None),
+                    WorkflowStatus.status == "active",
+                    WorkflowStatus.is_closed.is_(False),
+                    WorkflowStatus.id != ws.id,
+                )
+            )
+        ).scalar_one()
+        if not others:
+            raise HTTPException(status_code=400, detail="New tickets need at least one open status")
 
 
 @router.patch("/statuses/{status_id}")
@@ -1174,6 +1235,16 @@ async def update_workflow_status(
 
     if ws.project_id:
         await check_project_permission(db, actor, await _get_project_or_404(db, ws.project_id))
+
+    if payload.status == "archived" and ws.status == "active":
+        await _assert_status_not_needed(db, ws)
+    elif payload.is_closed and not ws.is_closed:
+        await _assert_open_status_remains(db, ws)
+
+    renamed = bool(payload.name) and payload.name != ws.name
+    restored = payload.status == "active" and ws.status != "active"
+    if (renamed or restored) and (payload.status or ws.status) == "active":
+        await _ensure_unique_status_name(db, payload.name or ws.name, ws.project_id, ws.id)
 
     if payload.name and payload.name != ws.name:
         # Auto-close targets are stored by name and must follow the rename
@@ -1218,29 +1289,7 @@ async def delete_workflow_status(
 
     if (await db.execute(select(Ticket.id).where(Ticket.status_id == ws.id).limit(1))).first():
         raise HTTPException(status_code=400, detail="Tickets use this status, also deleted ones. Archive it instead")
-    in_scope = [WorkflowStatus.project_id == ws.project_id] if ws.project_id else []
-    follower = (
-        await db.execute(
-            select(WorkflowStatus.name)
-            .where(WorkflowStatus.auto_target_status_name == ws.name, WorkflowStatus.id != ws.id, *in_scope)
-            .limit(1)
-        )
-    ).scalar_one_or_none()
-    if follower:
-        raise HTTPException(status_code=400, detail=f"Tickets move here automatically from '{follower}'")
-    if ws.project_id is None and ws.status == "active" and not ws.is_closed:
-        others = (
-            await db.execute(
-                select(func.count(WorkflowStatus.id)).where(
-                    WorkflowStatus.project_id.is_(None),
-                    WorkflowStatus.status == "active",
-                    WorkflowStatus.is_closed.is_(False),
-                    WorkflowStatus.id != ws.id,
-                )
-            )
-        ).scalar_one()
-        if not others:
-            raise HTTPException(status_code=400, detail="New tickets need at least one open status")
+    await _assert_status_not_needed(db, ws)
 
     await record_audit(
         db,
@@ -1304,10 +1353,7 @@ async def get_ticket_raising_schema(
         ).scalars().all()
         assignable_teams = [{"id": str(t.id), "name": t.name, "team_type": t.team_type} for t in teams_res]
 
-        u_stmt = select(User).join(Role, User.role_id == Role.id).where(
-            User.is_active.is_(True),
-            Role.dashboard_archetype != "client",
-        )
+        u_stmt = select(User).where(staff_with_access(proj))
         if not has_any(user, perms, "ticket:assign", "ticket:triage"):
             # Same rule as when assigning: yourself, plus direct reports for leads
             mine = [User.id == user.id]
@@ -1344,9 +1390,18 @@ async def get_ticket_raising_schema(
         "capabilities": {
             "can_set_bs_brief": "ticket:translate" in perms or form_mode in ("business_support", "admin"),
             "can_assign_owner": "ticket:assign" in perms or "ticket:assign_juniors" in perms or form_mode in ("business_support", "admin"),
-            "can_mark_internal_only": form_mode != "client",
+            "can_unassign": has_any(user, perms, "ticket:assign", "ticket:triage"),
+            "has_client": proj.space_type == "external",  # otherwise every ticket is for staff only
+            "can_ask_client": not is_client
+            and proj.space_type == "external"
+            and has_any(user, perms, "ticket:comment_client")
+            and has_any(user, perms, *FIELD_PERMISSIONS["status_id"])
+            and await find_waiting_status(db, proj.id) is not None,
+            "can_mark_internal_only": form_mode != "client" and proj.space_type == "external",
             "can_set_deadline": form_mode != "client",
             "can_set_sla": not is_client and has_any(user, perms, *sla_service.SET_TIMER_PERMISSIONS),
+            "can_create": has_any(user, perms, "ticket:create_client", *([] if is_client else ["ticket:create_internal"])),
+            "can_assign_team": not is_client and has_any(user, perms, "ticket:triage", "ticket:assign"),
         },
         "sla_minutes": None if is_client else sla_service.project_timers(proj),
         "modules": [
@@ -1358,6 +1413,7 @@ async def get_ticket_raising_schema(
             for c in cats
         ],
         "statuses": _serialize_statuses(statuses, is_client),
+        "comment_visibilities": writable_visibilities(role, perms, all_permissions=user.role.slug == "super_admin"),
         "severities": list(SEVERITIES),
         "assignable_teams": assignable_teams,
         "assignable_users": assignable_users,
@@ -1375,7 +1431,7 @@ async def get_business_support_hub(
     """Cross-project status, blocked tickets, and dev team workload for Business Support & Admins."""
     role, perms = await get_effective_role_and_permissions(db, user)
     if role.dashboard_archetype == "client":
-        raise HTTPException(status_code=403, detail="Not authorized for Business Support Hub")
+        raise HTTPException(status_code=403, detail="You do not have permission to see this page")
 
     proj_stmt = await get_accessible_projects_query(db, user)
     if space_type:
@@ -1387,14 +1443,27 @@ async def get_business_support_hub(
     if proj_ids:
         stats = await _ticket_stats(db, proj_ids)
         teams = await _project_teams(db, proj_ids)
+        latest = (
+            select(
+                MeetingNote.id,
+                MeetingNote.project_id,
+                MeetingNote.title,
+                MeetingNote.meeting_date,
+                func.row_number()
+                .over(partition_by=MeetingNote.project_id, order_by=MeetingNote.meeting_date.desc())
+                .label("position"),
+            )
+            .where(MeetingNote.project_id.in_(proj_ids))
+            .subquery()
+        )
         meetings = (
             await db.execute(
-                select(MeetingNote).where(MeetingNote.project_id.in_(proj_ids)).order_by(MeetingNote.meeting_date.desc())
+                select(latest).where(latest.c.position <= 2).order_by(latest.c.position)
             )
-        ).scalars().all()
+        ).all()
 
         for p in projects:
-            p_meetings = [m for m in meetings if m.project_id == p.id][:2]
+            p_meetings = [m for m in meetings if m.project_id == p.id]
 
             summary_cards.append({
                 "id": str(p.id),

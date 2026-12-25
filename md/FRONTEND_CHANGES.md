@@ -19,6 +19,11 @@ Add a new entry at the top of [Changes](#changes) whenever the frontend changes.
 | `components/PermissionPicker.tsx` | Choosing permissions, for a role or a person |
 | `components/ProjectHealth.tsx` | Ticket counts and client status of a project |
 | `components/SlaControls.tsx`, `lib/sla.ts` | SLA timer badge, alerts, duration input and settings |
+| `lib/confirm.ts` (`useConfirm`) | Asking before a deletion, or for a reason. Replaces the browser's own pop-ups |
+| `components/Feedback.tsx` (`StatusBadge`, `EmptyState`) | A ticket status in its color; a friendly empty page |
+| `components/Modal.tsx` (`AdvancedOptions`) | Rarely used fields, folded away. Opens by itself when a field inside is wrong |
+| `lib/text.ts` (`readable`) | Showing a technical code as words |
+| `lib/access.ts` (`PAGE_NAMES`, `ticketsLink`) | Page names; links to the ticket list with filters set |
 | `lib/useSubmit.ts` | Saving with a busy state and an error message |
 | `lib/useDialog.ts` | Keyboard behavior of a pop-up that does not use `Modal` |
 | `lib/options.ts`, `lib/authConfig.ts` | Choices and limits from the API |
@@ -34,6 +39,7 @@ Add a new entry at the top of [Changes](#changes) whenever the frontend changes.
 | 4. With the fixes of 2026-12-24 below | `d4a6fe1` | `frontend-4-current.zip` |
 | 5. With the project page merged from the `Dev` branch | `8b16960` | `frontend-5-merged.zip` |
 | 6. With the SLA timers merged from the `Dev` branch | `069eac9` | `frontend-6-sla.zip` |
+| 8. Plain language and shortcuts per role | not committed yet | `frontend-8-plain-language.zip` |
 | 7. With the project flags merged from the `Dev` branch | the third merge commit of `origin/Dev` | `frontend-7-flags.zip` |
 
 `backups/` is ignored by Git, so the zip files exist only on this computer. The commits are the lasting copy.
@@ -51,6 +57,75 @@ git restore --source=b289ef5 -- frontend/src/pages/ProfilePage.tsx
 Going back to version 1 or 2 as a whole also removes the screens for features the backend still has, such as entering a two-factor code. People with two-factor sign-in could then no longer sign in.
 
 ## Changes
+
+### 2026-12-25: Plain language and shortcuts per role (version 8)
+
+Goal: people without technical knowledge can use every screen. Nothing was removed; colors and layout parts are the existing ones.
+
+| Screen | Change |
+| :--- | :--- |
+| Everywhere | Everyday words instead of technical ones; the labels come from the API. Form errors name the field in words. Pop-ups in the style of the site instead of the browser's own |
+| Ticket list | Less used filters moved into a "Filters" panel; active ones are shown as removable chips. New filters: open/closed, blocked, under review, my active queue. Links can open the list with filters set |
+| Ticket details | Status, owner, deadline and Save stay in view at the top. "Blocked / Needs Info" and "Reopen" ask for a reason. Quick replies for client updates. Files show their kind and size; recordings can be played |
+| New ticket, project, user, status, role and inbox forms | Rarely used fields folded into "Optional details" or "Advanced options" |
+| Project cards | The ticket counts are links to the matching list |
+| Project page | Breadcrumb instead of a Back button |
+| Client dashboard | "What changed since your last visit" with "Mark all as read" |
+| Developer workspace | "My active queue" hides closed tickets |
+| Settings | Color per ticket status, warning about equal names, Quick Replies tab, "View as" a role (Super Admin only, read-only) |
+| People & Teams | "Last Active" column |
+| Sign-in, reset password, profile | Checklist of the password rules while typing; the two-factor key is folded under the QR code; permissions are described in words |
+
+"View as" changes the menus and buttons only. The data is still what the administrator may see, and saving is switched off meanwhile.
+
+Module, Category, "Visible to the client" and the attachments stay outside the folded parts of the ticket form: the first two decide who receives the ticket, and the others are easily forgotten.
+
+#### Fixes from the full code audit (also version 8)
+
+No new screens and no change to colors.
+
+| Where | Problem | Change |
+| :--- | :--- | :--- |
+| All pop-ups | Selecting text and releasing the mouse outside closed the window; typed text was lost without a question | Only a click that starts outside closes it, and unsaved text is asked about first |
+| Pop-ups opened right after switching a tab | Drawn over a part of the page for a moment, then jumped | Drawn over the whole page at once |
+| Project status label | "On Hold" was orange on one page and green on others; "Archived" was green | Same colour on every page: Active and Completed green, On Hold orange, At Risk red, Archived neutral |
+| My Feedback (client) | The text said "Everything you reported", but the list also has tickets others raised in the project | The text says what the list shows; "Only mine" still narrows it |
+| Tickets and Workspace | Deadlines looked like 2026-12-30, all other dates like 12/30/2026 | Deadlines use the same date format as the other dates |
+| Tickets (staff) | The text promised assigning and Excel export, also to roles without them | The text only says what everyone can do; the buttons show the rest |
+| Ticket and search box (client) | Said "Your feedback" also for tickets others raised | Says "Feedback"; who raised it is shown above |
+| Client pages | Technical field names | Clients read Area, Priority and Summary, "General" when no area is chosen, and "Latest update" on the project card; also in their Excel export. Staff keep the usual names |
+| Client dashboard | Recent feedback could not be filtered | All / Open / Closed buttons (existing tab style) and a "View all feedback" link |
+| Ticket (client) | A finished ticket could only be reopened | "Confirm Solved" closes it at once, for statuses that close by themselves later |
+| Ticket (staff) | Asking the client took a comment and a status change | "Ask Client" does both; it uses the first open status that does not count open time |
+| Workspace, Tickets, ticket | Staff did not see that a client had reopened a ticket | "Reopened by client" label until the status is changed |
+| Project status text | It was not clear that clients read it | Label "Status text for the client" with a hint to use plain language |
+| Add / edit person | The role list did not say which projects a role sees | Each role shows it, e.g. "All projects" or "Assigned projects only"; the text comes from the permissions of the role |
+| Ticket details | Text typed while a save or a comment was still being sent was lost | It stays in the form and can be saved next |
+| Tickets (staff) | All 11 columns were shown, so Status was outside the screen on a laptop | Category, Date, Raised By and Deadline are off until chosen under Columns. Saved column choices stay as they are |
+| Whole site | Ticket search needed several clicks | "/" or Ctrl+K goes to the ticket search from any page |
+| Tickets, My Feedback | An empty result gave no way back | "Show all" button when filters are set, otherwise "No tickets yet." |
+| Top bar (staff) | Changes on own tickets were only visible by looking or by email | Bell with the news about tickets a person owns or raised, and late tickets of the teams they lead |
+| Tickets (staff) | Only a table | "Board" button: tickets as cards per status; dragging a card changes the status |
+| Ticket panel (staff) | Time limit, email recipients and meeting notes always took space | Folded under "Time limit, emails and notes"; open when a time limit or a meeting note exists |
+| Project Pulse | Opening a second status form, or Cancel, threw away the typed text | Several forms can be open; Cancel asks first, as other forms do |
+| New Ticket | Text typed while the ticket was being sent was lost | The form is locked until the answer is there |
+| Forms in a window | On a phone an error could be above the visible part | The window scrolls to the message |
+| Ticket window | "Unassigned" was offered to people who may not choose it | It is greyed out for them |
+| Charts | "By Priority" showed only numbers, in colours without meaning | Name and number per slice, empty ones left out, colours of the priority badges, whole numbers on the axes |
+| Tickets, cards | A long project name squeezed the search box or ran out of its card | The box keeps its width, long names wrap |
+| Whole site | An expired session left the page open with error messages | The sign-in page opens |
+| Ticket tables | Rows and column sorting only worked with the mouse | Tab and Enter work; screen readers hear the sort order |
+| Ticket list and logs | The list went blank between pages, or stayed on a page that no longer exists | The old rows stay until the new ones arrive; the last existing page is shown |
+| Ticket list | A status that needs remarks could not be set for several tickets; column choice came back after leaving the page; chart notes were unreadable in the dark theme | Remarks field in the bar for selected tickets; the choice is kept; theme colors |
+| New ticket | One wrong file could not be removed; sending during a recording lost it | Files are removable; "Stop the recording first" |
+| Ticket details on phones | Only a small part scrolled | The whole window scrolls |
+| Ticket details | Developers were offered "Support team only" comments; comment form shown without the permission | Only the kinds of comments the server allows |
+| Tickets of "Internal Team Only" projects | Offered "Visible to the client" and client updates, although no client can open them | These fields are hidden there |
+| Project page, ticket form | "New Ticket" and team choice shown without the permission | Hidden |
+| Modules | A module whose default person had left could not be edited | Shown as "(inactive)" and left alone |
+| Roles | The Super Admin role could not be saved because of its access level | The level is fixed and not sent |
+| Two-factor codes, sign-in, profile | Copy gave no answer; messages were not announced | "Copied", and messages are read out |
+| People & Teams | | Two-factor, last activity and ticket counts show "—" without the permission to see them |
 
 ### 2026-12-24: Project flags, merged from the `Dev` branch (version 7)
 

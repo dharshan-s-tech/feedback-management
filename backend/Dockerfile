@@ -1,8 +1,8 @@
 FROM python:3.12-slim-bookworm AS builder
 WORKDIR /build
-COPY requirements.txt ./
+COPY requirements.txt constraints.txt ./
 RUN python -m venv /opt/venv \
-    && /opt/venv/bin/pip install --no-cache-dir --retries 10 --timeout 30 -r requirements.txt
+    && /opt/venv/bin/pip install --no-cache-dir --retries 10 --timeout 30 -r requirements.txt -c constraints.txt
 
 FROM python:3.12-slim-bookworm
 ENV PATH=/opt/venv/bin:$PATH \

@@ -15,11 +15,14 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.options import SEVERITIES
 from app.core.sanitizer import single_line
 from app.core.security import get_redis
-from app.models import EmailDeliveryLog, EmailRoutingRule, Project, Ticket, User
+from app.models import EmailDeliveryLog, EmailRoutingRule, Project, ProjectMembership, Role, Ticket, User
 
 logger = logging.getLogger("opsdesk.email")
+
+MAX_RETRY_PAUSE_SECONDS = 3600
 
 PROVIDER_HOSTS = {
     "gmail": "smtp.gmail.com",
@@ -121,20 +124,20 @@ class EmailDispatcher:
       <h2 style="margin:0 0 10px 0;color:#2B1F17;font-size:18px;">{e(headline)}</h2>
       <p style="margin:0 0 18px 0;color:#5C493C;font-size:14px;line-height:1.5;">{e(intro)}</p>
       <div style="background:#EDE4D6;border:1px solid #DFD3C3;border-radius:8px;padding:12px 16px;margin-bottom:20px;font-size:13px;color:#2B1F17;">
-        <div><strong>Ticket:</strong> #{e(ticket.ticket_number)} (Sl #{ticket.serial_no})</div>
+        <div><strong>Ticket:</strong> #{e(ticket.ticket_number)}</div>
         <div><strong>Subject:</strong> {e(ticket.subject)}</div>
-        <div><strong>Severity:</strong> {e(ticket.severity.upper())}</div>
+        <div><strong>Severity:</strong> {e(SEVERITIES.get(ticket.severity, ticket.severity))}</div>
       </div>
       <a href="{e(cta_url)}" style="display:inline-block;background:#8B5A2B;color:#FCF9F4;text-decoration:none;padding:10px 18px;border-radius:6px;font-size:13px;font-weight:600;">Open in Opsdesk</a>
       <p style="margin:18px 0 0 0;font-size:11px;color:#857061;">
-        Reply subaddress: <code>{e(reply_address)}</code>
+        You can answer this email. Your reply is added to the ticket.<br>Reply address: <code>{e(reply_address)}</code>
       </p>
     </div>
   </div>
 </body></html>"""
 
-    def _send_smtp(self, msg: EmailMessage) -> None:
-        """One blocking SMTP attempt; always called through asyncio.to_thread."""
+    def _send_smtp(self, msg: EmailMessage) -> dict:
+        """One blocking SMTP attempt; always called through asyncio.to_thread. Returns the refused addresses."""
         host = self.get_provider_details()["smtp_host"]
         if not host:
             raise RuntimeError("SMTP_HOST is not configured")
@@ -149,7 +152,7 @@ class EmailDispatcher:
                 server.starttls(context=context)
             if settings.SMTP_USERNAME and settings.SMTP_PASSWORD:
                 server.login(settings.SMTP_USERNAME, settings.SMTP_PASSWORD)
-            server.send_message(msg)
+            return server.send_message(msg)
 
     @staticmethod
     def _finish(log: EmailDeliveryLog, status: str) -> None:
@@ -168,17 +171,23 @@ class EmailDispatcher:
                 reply_to = f"{settings.SUPPORT_EMAIL_LOCAL}+{token}@{settings.SUPPORT_DOMAIN}"
         log.attempts += 1
         try:
-            await asyncio.to_thread(self._send_smtp, self._build_message(log, reply_to))
+            refused = await asyncio.to_thread(self._send_smtp, self._build_message(log, reply_to))
         except Exception as exc:
             log.error_message = str(exc)[:1000]
-            if log.attempts >= settings.EMAIL_RETRY_ATTEMPTS:
+            # Nobody exists at these addresses: trying again only hurts the reputation of the sender
+            hopeless = isinstance(exc, smtplib.SMTPRecipientsRefused) and all(
+                code >= 500 for code, _ in exc.recipients.values()
+            )
+            if hopeless or log.attempts >= settings.EMAIL_RETRY_ATTEMPTS:
                 self._finish(log, "failed")
             else:
                 log.status = "queued"
-                log.next_attempt_at = _utcnow() + datetime.timedelta(seconds=30 * 2 ** (log.attempts - 1))
+                log.next_attempt_at = _utcnow() + datetime.timedelta(
+                    seconds=min(MAX_RETRY_PAUSE_SECONDS, 30 * 2 ** (log.attempts - 1))
+                )
             logger.warning("Email %s attempt %s failed: %s", log.id, log.attempts, exc)
             return
-        log.error_message = None
+        log.error_message = f"Refused by the mail server: {', '.join(refused)}"[:1000] if refused else None
         self._finish(log, "sent")
 
     async def deliver_queued(self, db: AsyncSession, batch_size: int = 50) -> int:
@@ -257,12 +266,53 @@ class EmailDispatcher:
             log.next_attempt_at = _utcnow()
         return log
 
+    async def notify_client_message(self, db: AsyncSession, *, ticket: Ticket, author: User, message: str) -> None:
+        """Sends a message of the staff to the client who reported the ticket, also when that was by email."""
+        if not ticket.is_client_visible:
+            return
+        address: Optional[str] = None
+        if ticket.raised_by_id:
+            client = (
+                await db.execute(
+                    select(User)
+                    .join(Role, Role.id == User.role_id)
+                    .join(ProjectMembership, ProjectMembership.user_id == User.id)
+                    .where(
+                        User.id == ticket.raised_by_id,
+                        User.is_active.is_(True),
+                        Role.dashboard_archetype == "client",
+                        ProjectMembership.project_id == ticket.project_id,
+                    )
+                )
+            ).scalars().first()
+            if client and (client.preferences or {}).get("notify_on_status_change", True):
+                address = client.email
+        elif ticket.source == "email":
+            address = (ticket.custom_fields or {}).get("reporter_email")
+        if not address:
+            return
+        project = await db.get(Project, ticket.project_id)
+        if not project or project.space_type != "external":
+            return
+        cta_url = f"{settings.FRONTEND_BASE_URL}/tickets/{ticket.ticket_number}"
+        await self.dispatch_and_log(
+            db,
+            project_id=ticket.project_id,
+            ticket_id=ticket.id,
+            event_type="client_message",
+            to_emails=[address],
+            cc_emails=[],
+            subject=f"[{project.code}] #{ticket.ticket_number}: {ticket.subject}",
+            body_text=f"{author.name} wrote:\n\n{message}\n\nTicket: #{ticket.ticket_number}\nOpen: {cta_url}\nYou can also answer this email.",
+            html_content=self._render_html(f"New message from {author.name}", "New Message", ticket, message, cta_url),
+        )
+
     async def notify_ticket_event(
         self,
         db: AsyncSession,
         *,
         ticket: Ticket,
-        event_type: str,  # new_feedback | status_change | assignment
+        event_type: str,  # new_feedback | status_change | assignment | sla_late
         headline: str,
         intro: str,
         extra_to: Optional[List[str]] = None,
@@ -286,6 +336,8 @@ class EmailDispatcher:
             (event_type == "new_feedback" and rule.notify_on_new_feedback)
             or (event_type == "status_change" and rule.notify_on_status_change)
             or (event_type == "assignment" and rule.notify_on_assignment)
+            # Somebody has to hear about a late ticket that has neither an owner nor a team lead
+            or (event_type == "sla_late" and not ticket.action_owner_id and not extra_to)
         ):
             to_list.extend(rule.to_emails or [])
             cc_list.extend(rule.cc_emails or [])

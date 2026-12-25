@@ -6,6 +6,7 @@ import logo from '../assets/pravartak-logo.png';
 import logoLight from '../assets/pravartak-logo-light.png';
 import { landingRoute } from '../lib/access';
 import { useAuth } from '../context/AuthContext';
+import { PasswordRules } from '../components/PasswordRules';
 import { useAuthConfig, usePasswordRule } from '../lib/authConfig';
 import { useStaggerEntrance } from '../lib/motion';
 
@@ -16,7 +17,7 @@ export const LoginPage: React.FC = () => {
 
   const { data: config, isError: configFailed } = useAuthConfig();
   const needsSetup = config ? config.needs_setup : configFailed ? false : null;
-  const { minLength, hint: passwordHint } = usePasswordRule();
+  const { minLength } = usePasswordRule();
   const signupTypes = config?.signup_types ?? [];
   const canRegister = signupTypes.length > 0;
   const [challengeToken, setChallengeToken] = useState('');
@@ -193,7 +194,7 @@ export const LoginPage: React.FC = () => {
             </p>
 
             {error && (
-              <div style={{ padding: '10px 12px', borderRadius: '6px', backgroundColor: 'var(--urgent-bg)', color: 'var(--urgent-text)', fontSize: '12.5px', marginBottom: '14px', fontWeight: 500 }}>
+              <div role="alert" style={{ padding: '10px 12px', borderRadius: '6px', backgroundColor: 'var(--urgent-bg)', color: 'var(--urgent-text)', fontSize: '12.5px', marginBottom: '14px', fontWeight: 500 }}>
                 {error}
               </div>
             )}
@@ -204,21 +205,22 @@ export const LoginPage: React.FC = () => {
                 <input type="text" autoComplete="name" aria-label="Full Name" required value={name} onChange={(e) => setName(e.target.value)} placeholder="Your name" style={{ width: '100%', height: '38px', padding: '0 12px', fontSize: '13px' }} />
               </div>
               <div>
-                <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '5px' }}>User ID (Optional)</label>
-                <input type="text" value={username} onChange={(e) => setUsername(e.target.value)} placeholder="Generated when left empty" style={{ width: '100%', height: '38px', padding: '0 12px', fontSize: '13px' }} />
+                <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '5px' }}>Username (optional)</label>
+                <input type="text" autoComplete="username" aria-label="Username (optional)" value={username} onChange={(e) => setUsername(e.target.value)} placeholder="Generated when left empty" style={{ width: '100%', height: '38px', padding: '0 12px', fontSize: '13px' }} />
               </div>
               <div>
                 <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '5px' }}>Super Admin Email</label>
                 <input type="email" autoComplete="email" aria-label="Email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="admin@company.com" style={{ width: '100%', height: '38px', padding: '0 12px', fontSize: '13px' }} />
               </div>
               <div>
-                <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '5px' }}>Password ({passwordHint})</label>
+                <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '5px' }}>Password</label>
                 <input type="password" autoComplete="new-password" aria-label="Password" required minLength={minLength} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" style={{ width: '100%', height: '38px', padding: '0 12px', fontSize: '13px' }} />
+                    <PasswordRules value={password} />
               </div>
               {config?.setup_token_required && (
                 <div>
                   <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '5px' }}>Setup Token</label>
-                  <input type="password" required value={setupToken} onChange={(e) => setSetupToken(e.target.value)} placeholder="SETUP_TOKEN from the server configuration" style={{ width: '100%', height: '38px', padding: '0 12px', fontSize: '13px' }} />
+                  <input type="password" aria-label="Setup Token" required value={setupToken} onChange={(e) => setSetupToken(e.target.value)} placeholder="SETUP_TOKEN from the server configuration" style={{ width: '100%', height: '38px', padding: '0 12px', fontSize: '13px' }} />
                 </div>
               )}
               <button type="submit" disabled={submitting} className="btn-primary" style={{ justifyContent: 'center', height: '40px', marginTop: '4px' }}>
@@ -252,13 +254,13 @@ export const LoginPage: React.FC = () => {
             )}
 
             {error && (
-              <div style={{ padding: '10px 12px', borderRadius: '6px', backgroundColor: 'var(--urgent-bg)', color: 'var(--urgent-text)', fontSize: '12.5px', marginBottom: '14px', fontWeight: 500 }}>
+              <div role="alert" style={{ padding: '10px 12px', borderRadius: '6px', backgroundColor: 'var(--urgent-bg)', color: 'var(--urgent-text)', fontSize: '12.5px', marginBottom: '14px', fontWeight: 500 }}>
                 {error}
               </div>
             )}
 
             {infoMsg && (
-              <div style={{ padding: '10px 12px', borderRadius: '6px', backgroundColor: 'var(--resolved-bg)', color: 'var(--resolved-text)', fontSize: '12.5px', marginBottom: '14px', fontWeight: 500 }}>
+              <div role="status" style={{ padding: '10px 12px', borderRadius: '6px', backgroundColor: 'var(--resolved-bg)', color: 'var(--resolved-text)', fontSize: '12.5px', marginBottom: '14px', fontWeight: 500 }}>
                 {infoMsg}
               </div>
             )}
@@ -267,13 +269,13 @@ export const LoginPage: React.FC = () => {
               <>
                 <h1 style={{ fontSize: '20px', fontWeight: 700, marginBottom: '4px' }}>Sign in to your workspace</h1>
                 <p style={{ fontSize: '12.5px', color: 'var(--text-subtle)', marginBottom: '18px' }}>
-                  Use your User ID or email address.
+                  Use your email address or username.
                 </p>
 
                 <form onSubmit={handleLogin} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                   <div>
-                    <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '5px' }}>User ID or Email</label>
-                    <input type="text" autoComplete="username" aria-label="User ID or Email" required value={identifier} onChange={(e) => setIdentifier(e.target.value)} placeholder="username or you@company.com" style={{ width: '100%', height: '38px', padding: '0 12px', fontSize: '13px' }} />
+                    <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '5px' }}>Email or Username</label>
+                    <input type="text" autoComplete="username" aria-label="Email or Username" required value={identifier} onChange={(e) => setIdentifier(e.target.value)} placeholder="username or you@company.com" style={{ width: '100%', height: '38px', padding: '0 12px', fontSize: '13px' }} />
                   </div>
                   <div>
                     <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '5px' }}>Password</label>
@@ -336,8 +338,8 @@ export const LoginPage: React.FC = () => {
                     <input type="text" autoComplete="name" aria-label="Full Name" required value={name} onChange={(e) => setName(e.target.value)} placeholder="Your name" style={{ width: '100%', height: '36px', padding: '0 12px', fontSize: '13px' }} />
                   </div>
                   <div>
-                    <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>User ID (Optional)</label>
-                    <input type="text" value={username} onChange={(e) => setUsername(e.target.value)} placeholder="Can be used to sign in" style={{ width: '100%', height: '36px', padding: '0 12px', fontSize: '13px' }} />
+                    <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>Username (optional)</label>
+                    <input type="text" autoComplete="username" aria-label="Username (optional)" value={username} onChange={(e) => setUsername(e.target.value)} placeholder="Can be used to sign in" style={{ width: '100%', height: '36px', padding: '0 12px', fontSize: '13px' }} />
                   </div>
                   <div>
                     <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>Email</label>
@@ -346,14 +348,15 @@ export const LoginPage: React.FC = () => {
                   {signupTypes.length > 1 && (
                   <div>
                     <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>Account Type</label>
-                    <select value={accountType} onChange={(e) => setAccountType(e.target.value)} style={{ width: '100%', height: '36px', padding: '0 10px', fontSize: '13px' }}>
+                    <select aria-label="Account Type" value={accountType} onChange={(e) => setAccountType(e.target.value)} style={{ width: '100%', height: '36px', padding: '0 10px', fontSize: '13px' }}>
                       {signupTypes.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
                     </select>
                   </div>
                   )}
                   <div>
-                    <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>Password ({passwordHint})</label>
+                    <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>Password</label>
                     <input type="password" autoComplete="new-password" aria-label="Password" required minLength={minLength} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" style={{ width: '100%', height: '36px', padding: '0 12px', fontSize: '13px' }} />
+                    <PasswordRules value={password} />
                   </div>
                   <button type="submit" disabled={submitting} className="btn-primary" style={{ justifyContent: 'center', height: '40px', marginTop: '4px' }}>
                     <UserPlus size={15} />

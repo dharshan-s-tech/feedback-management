@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
+import { CLIENT_TEXT_HINT } from '../lib/access';
 import { apiFetch, ProjectItem, SpaceType } from '../lib/api';
 import { useOptions } from '../lib/options';
 import { useSubmit } from '../lib/useSubmit';
-import { Field, FormModal } from './Modal';
+import { AdvancedOptions, Field, FormModal } from './Modal';
 
 const splitList = (value: string) => value.split(',').map((s) => s.trim()).filter(Boolean);
 
@@ -59,9 +60,9 @@ export const ProjectFormModal: React.FC<{ project?: ProjectItem; onClose: () => 
           <input required minLength={2} maxLength={20} disabled={Boolean(project)} {...bind('code')} />
         </Field>
         <Field label="Project name *"><input required minLength={2} maxLength={140} {...bind('name')} /></Field>
-        <Field label="Space *">
+        <Field label="Project visibility *">
           <select required disabled={Boolean(project)} {...bind('space_type')}>
-            <option value="" disabled>Select space...</option>
+            <option value="" disabled>-- Choose who it is for --</option>
             {choices('space_types').map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
           </select>
         </Field>
@@ -74,14 +75,16 @@ export const ProjectFormModal: React.FC<{ project?: ProjectItem; onClose: () => 
           </Field>
         )}
       </div>
+      <AdvancedOptions title="Optional details" defaultOpen={Boolean(project)}>
       <Field label="Description"><textarea rows={2} {...bind('description')} /></Field>
-      <Field label="Status summary" hint={isExternal ? 'Shown to the client' : undefined}><textarea rows={2} {...bind('health_summary')} /></Field>
+      <Field label={isExternal ? 'Status text for the client' : 'Status text'} hint={isExternal ? CLIENT_TEXT_HINT : undefined}><textarea rows={2} {...bind('health_summary')} /></Field>
       {!project && (
         <>
           <Field label="Modules" hint="Separate with commas"><input {...bind('modules')} /></Field>
           <Field label="Categories" hint="Separate with commas. A standard set is created when left empty"><input {...bind('categories')} /></Field>
         </>
       )}
+      </AdvancedOptions>
     </FormModal>
   );
 };

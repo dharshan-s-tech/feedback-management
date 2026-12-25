@@ -44,7 +44,7 @@ sequenceDiagram
     participant D as Developer Team
     participant API as FastAPI + ARQ Worker
 
-    C->>API: Submit Feedback (Client-visible Project & Module)
+    C->>API: Send Feedback (Client-visible Project & Module)
     API-->>BS: Audit Log + Outbound Module Email (To / CC)
     BS->>API: Review Observation, Write Technical Brief, Set Deadline & Owner
     Note over BS,D: Internal brief & bs_internal comments stay hidden from Client
@@ -91,4 +91,4 @@ Every workflow status (`workflow_statuses`) enforces deterministic operational r
    - Replies are scrubbed of quoted chains before attaching comments.
    - A database lock on the `Message-ID` prevents duplicate ingestion, even when a gateway redelivers in parallel.
    - Unmatched mail goes to `INBOUND_DEFAULT_PROJECT_CODE`, or is refused when that is unset.
-3. **Delivery Ledger**: Outbound and inbound deliveries are recorded in `email_delivery_logs` with retry actions in **Settings -> Audit & Email Logs**.
+3. **Delivery Ledger**: Outbound and inbound deliveries are recorded in `email_delivery_logs` with retry actions in **Settings -> Activity & Email Log**.

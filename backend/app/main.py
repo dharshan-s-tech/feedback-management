@@ -5,12 +5,13 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 
+from arq.constants import default_queue_name, health_check_key_suffix
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
-from sqlalchemy.exc import DataError, IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from app.core.body_limit import BodySizeLimitMiddleware
 from app.core.config import settings
@@ -87,9 +88,11 @@ async def handle_integrity_error(request: Request, exc: IntegrityError):
     )
 
 
-@app.exception_handler(DataError)
-async def handle_data_error(request: Request, exc: DataError):
-    """PostgreSQL cannot store the value, for example text with a null character."""
+@app.exception_handler(DBAPIError)
+async def handle_database_error(request: Request, exc: DBAPIError):
+    """PostgreSQL cannot store the value (SQLSTATE class 22), for example text with a null character."""
+    if not str(getattr(exc.orig, "sqlstate", None) or "").startswith("22"):
+        raise exc
     logger.warning("Data error on %s %s: %s", request.method, request.url.path, type(exc.orig).__name__)
     return JSONResponse(status_code=400, content={"detail": "The request contains characters or values that cannot be stored"})
 
@@ -145,8 +148,8 @@ app.include_router(evidence_router, prefix=settings.API_V1_STR)
 app.include_router(audit_router, prefix=settings.API_V1_STR)
 
 
-async def _dependency_status() -> tuple[bool, bool]:
-    db_ok = redis_ok = False
+async def _dependency_status() -> tuple[bool, bool, bool]:
+    db_ok = redis_ok = worker_ok = False
     try:
         async with AsyncSessionLocal() as db:
             await db.execute(text("SELECT 1"))
@@ -155,9 +158,11 @@ async def _dependency_status() -> tuple[bool, bool]:
         logger.error("Health check: PostgreSQL unavailable: %s", type(exc).__name__)
     try:
         redis_ok = bool(await get_redis().ping())
+        # The worker renews this key; it expires shortly after the worker stops
+        worker_ok = bool(await get_redis().exists(default_queue_name + health_check_key_suffix))
     except Exception as exc:
         logger.error("Health check: Redis unavailable: %s", type(exc).__name__)
-    return db_ok, redis_ok
+    return db_ok, redis_ok, worker_ok
 
 
 @app.get(f"{settings.API_V1_STR}/health/live", tags=["Health"])
@@ -168,8 +173,11 @@ async def liveness():
 
 @app.get(f"{settings.API_V1_STR}/health", tags=["Health"])
 async def health_check():
-    """Readiness: answers 503 while PostgreSQL or Redis is unreachable."""
-    db_ok, redis_ok = await _dependency_status()
+    """
+    Readiness: answers 503 while PostgreSQL or Redis is unreachable. A stopped worker is only reported,
+    because the site works without it; emails and automatic updates wait until it is back.
+    """
+    db_ok, redis_ok, worker_ok = await _dependency_status()
     ready = db_ok and redis_ok
     return JSONResponse(
         status_code=200 if ready else 503,
@@ -179,6 +187,7 @@ async def health_check():
             "version": settings.VERSION,
             "postgres": db_ok,
             "redis": redis_ok,
+            "worker": worker_ok,
             "ai_enabled": False,
         },
     )

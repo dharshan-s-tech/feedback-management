@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate, usePa
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { AppShell } from './components/AppShell';
+import { ConfirmProvider } from './components/ConfirmDialog';
 import { DynamicTicketModal } from './components/DynamicTicketModal';
 import { TicketDetailDrawer } from './components/TicketDetailDrawer';
 import { LoginPage } from './pages/LoginPage';
@@ -73,7 +74,7 @@ const NoAccess: React.FC<{ to: string; onRedirect: () => void }> = ({ to, onRedi
 };
 
 const AuthenticatedApp: React.FC = () => {
-  const { user, loading, hasPermission } = useAuth();
+  const { user, loading, hasPermission, previewRole } = useAuth();
   const location = useLocation();
   const [raiseModalProjectId, setRaiseModalProjectId] = useState<string | null | undefined>(undefined);
   const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
@@ -133,11 +134,11 @@ const AuthenticatedApp: React.FC = () => {
     allowed.includes(archetype) || (archetype !== 'client' && permissions.some(hasPermission)) ? (
       element
     ) : (
-      <NoAccess to={homeRoute} onRedirect={() => showToast('Your account has no access to that page', true)} />
+      <NoAccess to={homeRoute} onRedirect={() => previewRole || showToast('Your account has no access to that page', true)} />
     );
 
   return (
-    <AppShell onRaiseTicket={() => setRaiseModalProjectId(null)}>
+    <AppShell onRaiseTicket={() => setRaiseModalProjectId(null)} onSelectTicket={setSelectedTicketId}>
       <Routes>
         <Route path="/login" element={<Navigate to={landingRoute(archetype, location.state?.from)} replace />} />
         <Route path="/admin" element={guard(['admin'], <AdminConsolePage onSelectTicket={setSelectedTicketId} />, PAGE_PERMISSIONS.admin)} />
@@ -218,7 +219,9 @@ export const App: React.FC = () => {
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
         <BrowserRouter>
-          <AuthenticatedApp />
+          <ConfirmProvider>
+            <AuthenticatedApp />
+          </ConfirmProvider>
         </BrowserRouter>
       </AuthProvider>
     </QueryClientProvider>

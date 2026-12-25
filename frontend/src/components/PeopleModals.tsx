@@ -6,7 +6,7 @@ import { usePasswordRule } from '../lib/authConfig';
 import { useOptions } from '../lib/options';
 import { personLabel, RoleRow, TeamRow, UserRow } from '../lib/people';
 import { useSubmit } from '../lib/useSubmit';
-import { CheckField, Field, FormModal } from './Modal';
+import { AdvancedOptions, CheckField, Field, FormModal } from './Modal';
 import { PermissionPicker, PermissionRow } from './PermissionPicker';
 
 /** Creates a user, or edits the given one. */
@@ -81,7 +81,7 @@ export const UserModal: React.FC<{
     <FormModal title={user ? `Edit ${user.name}` : 'Add User'} submitLabel={user ? 'Save Changes' : 'Create User'} onClose={onClose} onSubmit={save} submitting={submitting} error={error}>
       <Field label="Full name *"><input required minLength={2} maxLength={120} {...bind('name')} /></Field>
       <div className="ops-form-grid">
-        <Field label="User ID" hint={user ? undefined : 'Generated when left empty'}>
+        <Field label="Username" hint={user ? undefined : 'Generated when left empty'}>
           <input minLength={3} maxLength={64} required={Boolean(user?.username)} autoComplete="off" {...bind('username')} />
         </Field>
         <Field label="Email *" hint={user ? 'Users change their own email in their profile' : undefined}>
@@ -96,8 +96,8 @@ export const UserModal: React.FC<{
       <div className="ops-form-grid">
         <Field label="Role *">
           <select required {...bind('role_id')}>
-            <option value="" disabled>Select role...</option>
-            {assignable.map((r) => <option key={r.id} value={r.id}>{r.name}{r.is_active ? '' : ' (inactive)'}</option>)}
+            <option value="" disabled>-- Choose a role --</option>
+            {assignable.map((r) => <option key={r.id} value={r.id}>{r.name} ({r.is_active ? r.project_access : 'inactive'})</option>)}
           </select>
         </Field>
         <Field label="Seniority *">
@@ -106,6 +106,9 @@ export const UserModal: React.FC<{
             {choices('seniorities').map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
           </select>
         </Field>
+      </div>
+      <AdvancedOptions title="Optional details" defaultOpen={Boolean(user)}>
+      <div className="ops-form-grid">
         <Field label="Reports to">
           <select {...bind('reports_to_id')}>
             <option value="">Nobody (top level)</option>
@@ -134,8 +137,9 @@ export const UserModal: React.FC<{
         )}
       </div>
       {canGrant && grantable.length > 0 && (
-        <PermissionPicker title="Personal permissions on top of the role" permissions={grantable} value={granted} onChange={setGranted} />
+        <PermissionPicker title="Extra permissions for this person" permissions={grantable} value={granted} onChange={setGranted} />
       )}
+      </AdvancedOptions>
     </FormModal>
   );
 };
@@ -161,11 +165,11 @@ export const TeamModal: React.FC<{ team?: TeamRow; staff: UserRow[]; onClose: ()
   const [search, setSearch] = useState('');
 
   const people = [
-    ...staff.map((u) => ({ id: u.id, label: personLabel(u, u.role.name) })),
+    ...staff.map((u) => ({ id: u.id, label: personLabel(u, u.role.name), search: u.username ?? '' })),
     // Members who have become inactive stay listed, so that they can be removed
-    ...(team?.members ?? []).filter((m) => !staff.some((u) => u.id === m.user_id)).map((m) => ({ id: m.user_id, label: `${m.name} (inactive)` })),
+    ...(team?.members ?? []).filter((m) => !staff.some((u) => u.id === m.user_id)).map((m) => ({ id: m.user_id, label: `${m.name} (inactive)`, search: '' })),
   ];
-  const shown = people.filter((p) => p.label.toLowerCase().includes(search.trim().toLowerCase()));
+  const shown = people.filter((p) => `${p.label} ${p.search}`.toLowerCase().includes(search.trim().toLowerCase()));
 
   const toggle = (id: string) => {
     setMemberIds((prev) => (prev.includes(id) ? prev.filter((m) => m !== id) : [...prev, id]));

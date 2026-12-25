@@ -19,8 +19,8 @@ async def test_client_space_and_project_isolation(client: AsyncClient):
     p_ext_a = next(p for p in all_projects if p["code"] == "EXTA")
 
     await login_as(client, "clienta@opsdesk-test.com")
-    assert (await client.get(f"/projects/{p_int['id']}")).status_code == 403
-    assert (await client.get(f"/projects/{p_ext_b['id']}")).status_code == 403
+    assert (await client.get(f"/projects/{p_int['id']}")).status_code == 404
+    assert (await client.get(f"/projects/{p_ext_b['id']}")).status_code == 404
     assert (await client.get(f"/projects/{p_ext_a['id']}")).status_code == 200
 
 

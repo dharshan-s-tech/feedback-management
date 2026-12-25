@@ -1,6 +1,6 @@
 """Fixed choices the platform understands. Validation and the UI (GET /rbac/options) both read them from here."""
 from __future__ import annotations
-from typing import Dict, List
+from typing import Dict, Iterable, List
 
 Choices = Dict[str, str]
 
@@ -38,13 +38,27 @@ TICKET_SOURCES: Choices = {
     "admin_portal": "Admin",
     "email": "Email",
 }
-SPACE_TYPES: Choices = {"external": "External (client project)", "internal": "Internal (team project)"}
+SPACE_TYPES: Choices = {"external": "Client-Facing", "internal": "Internal Team Only"}
 SEVERITIES: Choices = {"critical": "Critical", "high": "High", "medium": "Medium", "low": "Low"}  # highest first
 TAXONOMY_VISIBILITIES: Choices = {"all": "Clients and staff", "internal_only": "Staff only"}
 COMMENT_VISIBILITIES: Choices = {
     "client_public": "Visible to client",
-    "bs_internal": "Business Support only",
-    "dev_internal": "Internal (staff)",
+    "bs_internal": "Support team only (private)",
+    "dev_internal": "All staff (private)",
+}
+STATUS_TONES: Choices = {
+    "info": "Brown (in progress)",
+    "neutral": "Beige (neutral)",
+    "warning": "Orange (needs attention)",
+    "danger": "Red (urgent)",
+    "success": "Green (done)",
+}
+SCAN_VERDICTS: Choices = {
+    "clean": "File checked (safe)",
+    "not_scanned": "Not checked for viruses",
+    "unavailable": "Could not be checked",
+    "infected": "Blocked (virus found)",
+    "rejected_mime": "Blocked (file type not allowed)",
 }
 MAILBOX_SYNC_STATUSES: Choices = {"ok": "Connected", "error": "Error", "not_synced": "Not synced yet"}
 # What people can register as, and whether an administrator has to approve them
@@ -62,3 +76,31 @@ def one_of(choices: Choices) -> str:
 
 def as_list(choices: Choices) -> List[Dict[str, str]]:
     return [{"value": value, "label": label} for value, label in choices.items()]
+
+# How the activity log names the fields of a ticket
+TICKET_FIELD_LABELS: Choices = {
+    "severity": "severity",
+    "is_blocked": "blocked",
+    "is_client_visible": "visible to the client",
+    "deadline_date": "deadline",
+    "subject": "subject",
+    "bs_translated_brief": "team summary",
+    "remarks": "internal remarks",
+    "client_status_note": "status update for the client",
+    "blocker_reason": "blocker reason",
+    "assigned_team_id": "team",
+    "module_id": "module",
+    "category_id": "category",
+}
+
+# Fields whose technical name says little; field_names() shows the others as they are, e.g. "job title"
+RECORD_FIELD_LABELS: Choices = {
+    "client_org_name": "client organization",
+    "health_summary": "project status text",
+    "custom_settings": "time limits and settings",
+    "backup_assignee": "backup person",
+}
+
+
+def field_names(keys: Iterable[str]) -> str:
+    return ", ".join(RECORD_FIELD_LABELS.get(key, key.replace("_", " ")) for key in keys)

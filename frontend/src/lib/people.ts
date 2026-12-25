@@ -9,10 +9,11 @@ export interface UserRow {
   reports_to_id: string | null;
   reports_to_name?: string | null;
   backup_assignee_id: string | null;
-  active_tickets: number;
+  active_tickets: number | null; // null: not allowed to see it
   is_active: boolean;
   pending_approval: boolean;
-  two_factor_enabled: boolean;
+  two_factor_enabled: boolean | null;
+  last_active_at: string | null;
   can_manage: boolean;
   granted_permissions: string[];
   project_flags: number[];
@@ -40,9 +41,10 @@ export interface RoleRow {
   is_system_default: boolean;
   is_active: boolean;
   permissions: string[];
+  project_access: string; // which projects the role sees, in words
   can_manage: boolean;
 }
 
-/** Two people can share a name, so lists always show something unique as well. */
-export const personLabel = (person: { name: string; username?: string | null; email: string }, role?: string) =>
-  `${person.name} · ${person.username ? `@${person.username}` : person.email}${role ? ` (${role})` : ''}`;
+/** Two people can share a name, so lists always show the email address as well. */
+export const personLabel = (person: { name: string; email: string }, role?: string) =>
+  `${person.name} (${person.email})${role ? ` · ${role}` : ''}`;

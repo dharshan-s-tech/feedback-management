@@ -32,7 +32,7 @@ docker compose logs -f backend worker
 curl http://localhost:5173/api/v1/health
 ```
 
-`/api/v1/health` answers 503 while PostgreSQL or Redis is unreachable. `/api/v1/health/live` only says that the process runs.
+`/api/v1/health` answers 503 while PostgreSQL or Redis is unreachable. `"worker": false` means that the background worker is stopped: the site works, but emails and automatic updates wait. `/api/v1/health/live` only says that the process runs.
 
 Production setup, HTTPS and upgrades: [README](../../README.md#production-deployment).
 

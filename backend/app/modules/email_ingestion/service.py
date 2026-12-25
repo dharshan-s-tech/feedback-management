@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.sanitizer import redact_secrets, single_line
-from app.models import EmailDeliveryLog, Project, ProjectMembership, SourceMailbox, Ticket, TicketComment, User
+from app.models import EmailDeliveryLog, Project, ProjectMembership, Role, SourceMailbox, Ticket, TicketComment, User
 from app.modules.email_ingestion.thread_tracker import parse_ticket_token
 from app.services.audit_service import record_audit
 from app.services.email_service import email_dispatcher
@@ -109,11 +109,19 @@ async def ingest_email(
                 matched_ticket = candidate
 
     if matched_ticket:
+        # Staff answer their notification emails without thinking of the client: keep that private
+        by_staff = (
+            await db.execute(
+                select(User.id)
+                .join(Role, Role.id == User.role_id)
+                .where(User.email == sender, User.is_active.is_(True), Role.dashboard_archetype != "client")
+            )
+        ).scalar_one_or_none()
         comment = TicketComment(
             ticket_id=matched_ticket.id,
             author_name=sender_name,
             author_role_label="Email Reply",
-            visibility="client_public",
+            visibility="dev_internal" if by_staff else "client_public",
             content=body,
         )
         db.add(comment)
@@ -223,7 +231,7 @@ async def ingest_email(
         project_id=target_project.id,
         ticket_id=ticket.id,
         ticket_serial_no=ticket.serial_no,
-        what_changed=f"Logged email ticket #{ticket.ticket_number} into {target_project.name} for manual triage",
+        what_changed=f"Logged email ticket #{ticket.ticket_number} into {target_project.name} for review",
     )
     await email_dispatcher.notify_ticket_event(
         db,

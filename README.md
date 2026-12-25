@@ -28,7 +28,7 @@ Generic issue trackers flatten internal engineering tasks and external client pr
 
 ```mermaid
 flowchart LR
-    Client["Client Portal<br/>(External Projects Only)"] -->|Submit Feedback| BS["Business Support Hub<br/>(Translate + Route + Health)"]
+    Client["Client Portal<br/>(External Projects Only)"] -->|Send Feedback| BS["Business Support Hub<br/>(Translate + Route + Health)"]
     Dev["Developer Workspace<br/>(Assigned Internal & External)"] <-->|Manual Status + Brief| BS
     Admin["Projects & People<br/>(Spaces + Dynamic RBAC)"] -->|Configure & Assign| BS
     BS --> API["FastAPI + PostgreSQL 16 + Redis 7"]
@@ -138,7 +138,11 @@ Open the site and create the Super Admin with the `SETUP_TOKEN` from `.env`. HTT
 
 `TRUSTED_PROXY_COUNT` is the number of proxies that append to `X-Forwarded-For`, including the bundled Nginx. The default of 2 fits both commands above. Add one if a CDN sits in front.
 
-**Upgrades**: `git pull`, then the same `up -d --build` command. The `migrate` service updates the database before the API starts. Take a backup first.
+**Upgrades**: take a backup, then `git pull`, `docker compose -f compose.prod.yaml build --pull --no-cache` and the same `up -d` command. The `migrate` service updates the database before the API starts. Rebuild once a month even without a new version, to get the security updates of the base images; `docker compose -f compose.prod.yaml pull --ignore-buildable` does the same for PostgreSQL, Redis, ClamAV and Caddy.
+
+**Check a server** before the first launch: `sh deploy/smoke-test.sh` starts the stack with throw-away data, tests HTTPS, sign-in, virus scan, backup and restore, and removes it again.
+
+**Monitoring**: point an uptime service at `/api/v1/health`. It answers 503 while the database or Redis is unreachable, and `"worker": false` means that emails and automatic updates wait.
 
 ### Backup and restore
 
@@ -163,7 +167,7 @@ ts=$(date +%s)
 sig=$(printf '%s.%s' "$ts" "$body" | openssl dgst -sha256 -hmac "$WEBHOOK_SECRET" | awk '{print $NF}')
 ```
 
-Opsdesk can also read mailboxes itself. Connect them under *Settings → Source Mailboxes*:
+Opsdesk can also read mailboxes itself. Connect them under *Settings → Connected Email Inboxes*:
 
 | Provider | You need |
 | :--- | :--- |
@@ -172,7 +176,7 @@ Opsdesk can also read mailboxes itself. Connect them under *Settings → Source 
 | Microsoft 365 | Tenant ID, client ID and client secret of an app allowed to read the mailbox over IMAP |
 | Inbound webhook | Nothing; mail arrives through the signed webhook above |
 
-The `worker` service checks each mailbox at its own interval, and *Sync Now* checks it at once. The first check marks where to start, so mail that is already in the folder is not imported. Credentials are encrypted in the database and never shown again. The limits are the `MAILBOX_*` settings.
+The `worker` service checks each mailbox at its own interval, and *Check Now* checks it at once. The first check marks where to start, so mail that is already in the folder is not imported. Credentials are encrypted in the database and never shown again. The limits are the `MAILBOX_*` settings.
 
 ### Two-factor sign-in
 

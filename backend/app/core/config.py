@@ -155,7 +155,7 @@ class Settings(BaseSettings):
     EMAIL_FROM_NAME: str = "Opsdesk Support"
     EMAIL_FROM_ADDRESS: str = "notifications@example.com"
     FRONTEND_BASE_URL: str = "http://localhost:5173"
-    EMAIL_RETRY_ATTEMPTS: int = Field(3, ge=1)
+    EMAIL_RETRY_ATTEMPTS: int = Field(10, ge=1)  # with growing pauses, about three hours
     EMAIL_DEDUPLICATION_WINDOW_SECONDS: int = Field(60, ge=1)
     EMAIL_DELIVERY_INTERVAL_SECONDS: int = Field(10, ge=1, le=60)
 

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { NavLink, useMatch, useNavigate } from 'react-router-dom';
 import {
@@ -13,19 +13,21 @@ import {
   Users,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { AVAILABILITY_COLORS, PAGE_PERMISSIONS } from '../lib/access';
+import { AVAILABILITY_COLORS, PAGE_NAMES, PAGE_PERMISSIONS, TICKET_SEARCH_ID } from '../lib/access';
 import { apiFetch, ProjectItem } from '../lib/api';
 import { useOptions } from '../lib/options';
+import { StaffUpdates } from './ClientUpdates';
 import { useSidebarEntrance } from '../lib/motion';
 import logoLight from '../assets/pravartak-logo-light.png';
 
 interface AppShellProps {
   children: React.ReactNode;
   onRaiseTicket: () => void;
+  onSelectTicket: (id: string) => void;
 }
 
-export const AppShell: React.FC<AppShellProps> = ({ children, onRaiseTicket }) => {
-  const { user, logout, hasPermission } = useAuth();
+export const AppShell: React.FC<AppShellProps> = ({ children, onRaiseTicket, onSelectTicket }) => {
+  const { user, logout, hasPermission, previewRole } = useAuth();
   const navigate = useNavigate();
   const { labelOf, version } = useOptions();
   const sidebarRef = useSidebarEntrance();
@@ -36,6 +38,21 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onRaiseTicket }) =
     queryFn: () => apiFetch<{ data: ProjectItem[] }>('/projects'),
   });
   const noProjects = projects?.data.length === 0;
+
+  // "/" or Ctrl+K goes to the ticket search from anywhere, but not out of a pop-up or a text field
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const typing = e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.matches('input, select, textarea'));
+      const pressed = (e.key === '/' && !typing) || (e.key.toLowerCase() === 'k' && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey);
+      if (!pressed || e.defaultPrevented || document.querySelector('[role="dialog"]')) return;
+      e.preventDefault();
+      const search = document.getElementById(TICKET_SEARCH_ID);
+      if (search) search.focus();
+      else navigate('/feedback', { state: { focusSearch: true } });
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [navigate]);
 
   if (!user) return null;
 
@@ -49,43 +66,43 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onRaiseTicket }) =
   const navItems: Array<{ to: string; label: string; icon: React.ComponentType<any>; show: boolean }> = [
     {
       to: '/admin',
-      label: 'Projects',
+      label: PAGE_NAMES.admin,
       icon: FolderKanban,
       show: canOpen(PAGE_PERMISSIONS.admin),
     },
     {
       to: '/support',
-      label: 'Project Pulse',
+      label: PAGE_NAMES.support,
       icon: LayoutDashboard,
       show: archetype === 'business_support' || archetype === 'admin',
     },
     {
       to: '/dev',
-      label: 'Workspace',
+      label: PAGE_NAMES.dev,
       icon: Layers,
       show: archetype === 'developer',
     },
     {
       to: '/client',
-      label: 'Dashboard',
+      label: PAGE_NAMES.client,
       icon: Users,
       show: archetype === 'client',
     },
     {
       to: '/feedback',
-      label: isClient ? 'My Feedback' : 'Tickets',
+      label: isClient ? PAGE_NAMES.feedback : PAGE_NAMES.tickets,
       icon: ListChecks,
       show: true,
     },
     {
       to: '/people',
-      label: 'People & Teams',
+      label: PAGE_NAMES.people,
       icon: Users,
       show: canOpen(PAGE_PERMISSIONS.people),
     },
     {
       to: '/settings',
-      label: 'Settings',
+      label: PAGE_NAMES.settings,
       icon: SlidersHorizontal,
       show: canOpen(PAGE_PERMISSIONS.settings),
     },
@@ -273,23 +290,31 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onRaiseTicket }) =
             <button type="button" className="btn-secondary menu-button" aria-label="Open menu" aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}>
               <Menu size={16} />
             </button>
-            <span className="badge badge-progress">{labelOf('archetypes', archetype)} Portal</span>
+            <span className="badge badge-progress portal-name">{labelOf('archetypes', archetype)} Portal</span>
           </div>
 
-          {!onProjectPage && <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <button
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            {!isClient && <StaffUpdates onSelectTicket={onSelectTicket} />}
+            {!onProjectPage && <button
               type="button"
               onClick={onRaiseTicket}
               disabled={noProjects}
-              title={noProjects ? 'You are not assigned to any project yet' : undefined}
+              title={noProjects ? isClient ? 'No projects are assigned to your account yet. Please contact support.' : 'You are not assigned to any project yet' : undefined}
               className="btn-primary"
             >
               <Plus size={14} />
-              <span>{isClient ? 'Submit Feedback' : 'Raise Ticket'}</span>
-            </button>
-          </div>}
+              <span>{isClient ? 'Send Feedback' : 'New Ticket'}</span>
+            </button>}
+          </div>
         </header>
 
+        {previewRole && (
+          <div role="status" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '12px', flexWrap: 'wrap', padding: '8px 16px', fontSize: '12.5px', backgroundColor: 'var(--high-bg)', color: 'var(--high-text)' }}>
+            <span>You see the menus and pages of <strong>{previewRole}</strong>. The data and the fields of a ticket are those of your own account, and nothing can be changed.</span>
+            {/* A full page load, so nothing of the preview stays behind */}
+            <a href="/settings" className="btn-secondary" style={{ padding: '3px 9px', fontSize: '11.5px' }}>Stop preview</a>
+          </div>
+        )}
         <main style={{ flex: 1 }}>{children}</main>
       </div>
     </div>

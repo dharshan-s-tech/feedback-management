@@ -15,6 +15,7 @@ from app.models.ticket import (
     EmailDeliveryLog,
     MeetingNote,
     MeetingNoteTicket,
+    QuickReply,
     Ticket,
     TicketComment,
 )
@@ -38,6 +39,7 @@ __all__ = [
     "TicketComment",
     "MeetingNote",
     "MeetingNoteTicket",
+    "QuickReply",
     "Attachment",
     "EmailDeliveryLog",
     "AuditLog",

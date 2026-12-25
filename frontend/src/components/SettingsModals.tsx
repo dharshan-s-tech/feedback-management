@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
-import { apiFetch, WorkflowStatusItem } from '../lib/api';
+import { apiFetch, StatusTone, WorkflowStatusItem } from '../lib/api';
 import { useOptions } from '../lib/options';
 import { RoleRow } from '../lib/people';
 import { useSubmit } from '../lib/useSubmit';
 import { FormError } from './Feedback';
-import { CheckField, Field, FormModal } from './Modal';
+import { AdvancedOptions, CheckField, Field, FormModal } from './Modal';
 import { PermissionPicker, PermissionRow } from './PermissionPicker';
 
 /** Creates a workflow status, or edits the given one. */
@@ -20,6 +20,7 @@ export const StatusModal: React.FC<{
     client_label: status?.client_label ?? '',
     description: status?.description ?? '',
     sort_order: String(status?.sort_order ?? Math.max(0, ...statuses.map((s) => s.sort_order)) + 1),
+    tone: (status?.tone ?? '') as StatusTone | '',
     is_closed: status?.is_closed ?? false,
     is_aging: status?.is_aging ?? true,
     requires_remarks: status?.requires_remarks ?? false,
@@ -28,6 +29,7 @@ export const StatusModal: React.FC<{
     auto_target_status_name: status?.auto_target_status_name ?? '',
   });
   const set = (patch: Partial<typeof form>) => setForm({ ...form, ...patch });
+  const { choices } = useOptions();
   const targets = statuses.filter((s) => s.is_closed && s.status === 'active' && s.id !== status?.id);
 
   const save = () =>
@@ -53,17 +55,24 @@ export const StatusModal: React.FC<{
       <div className="ops-form-grid">
         <Field label="Status name *"><input required minLength={2} maxLength={80} value={form.name} onChange={(e) => set({ name: e.target.value })} /></Field>
         <Field label="Label shown to clients *"><input required maxLength={80} value={form.client_label} onChange={(e) => set({ client_label: e.target.value })} /></Field>
+        <Field label="Color *">
+          <select required value={form.tone} onChange={(e) => set({ tone: e.target.value as StatusTone })}>
+            <option value="" disabled>-- Choose a color --</option>
+            {choices('status_tones').map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
+          </select>
+        </Field>
       </div>
       <Field label="Description"><input value={form.description} onChange={(e) => set({ description: e.target.value })} /></Field>
       <div className="ops-form-grid">
         <CheckField label="Ticket is closed" checked={form.is_closed} onChange={(is_closed) => set({ is_closed })} />
-        <CheckField label="Ticket keeps aging" checked={form.is_aging} onChange={(is_aging) => set({ is_aging })} />
+        <CheckField label="Keep counting how long the ticket is open" checked={form.is_aging} onChange={(is_aging) => set({ is_aging })} />
         <CheckField label="Requires remarks" checked={form.requires_remarks} onChange={(requires_remarks) => set({ requires_remarks })} />
         <CheckField label="Requires a deadline" checked={form.requires_deadline} onChange={(requires_deadline) => set({ requires_deadline })} />
       </div>
+      <AdvancedOptions defaultOpen={Boolean(status?.auto_close_hours)}>
       <div className="ops-form-grid">
         <Field label="Position in lists *"><input type="number" required value={form.sort_order} onChange={(e) => set({ sort_order: e.target.value })} /></Field>
-        <Field label="Move on after (hours)" hint="Empty: never"><input type="number" min={1} max={720} value={form.auto_close_hours} onChange={(e) => set({ auto_close_hours: e.target.value })} /></Field>
+        <Field label="Move on after (hours)" hint="Leave empty to never move on by itself"><input type="number" min={1} max={720} value={form.auto_close_hours} onChange={(e) => set({ auto_close_hours: e.target.value })} /></Field>
         {form.auto_close_hours && (
           <Field label="Then move to *">
             <select required value={form.auto_target_status_name} onChange={(e) => set({ auto_target_status_name: e.target.value })}>
@@ -73,6 +82,7 @@ export const StatusModal: React.FC<{
           </Field>
         )}
       </div>
+      </AdvancedOptions>
     </FormModal>
   );
 };
@@ -98,14 +108,15 @@ export const RoleModal: React.FC<{ role?: RoleRow; permissions: PermissionRow[];
   });
   const set = (patch: Partial<typeof form>) => setForm({ ...form, ...patch });
   const readOnly = Boolean(role && !role.can_manage);
+  const fixedRank = role?.slug === 'super_admin'; // always the highest
 
   const save = () =>
     submit(async () => {
       const { slug, is_active, ...shared } = form;
-      const body = { ...shared, name: form.name.trim(), description: form.description.trim() || null, hierarchy_rank: Number(form.hierarchy_rank) };
+      const body = { ...shared, ticket_form_mode: form.ticket_form_mode || form.dashboard_archetype, name: form.name.trim(), description: form.description.trim() || null, hierarchy_rank: fixedRank ? undefined : Number(form.hierarchy_rank) };
       await apiFetch(role ? `/rbac/roles/${role.id}` : '/rbac/roles', {
         method: role ? 'PATCH' : 'POST',
-        body: JSON.stringify(role ? { ...body, is_active } : { ...body, slug: slug.trim() }),
+        body: JSON.stringify(role ? { ...body, is_active } : { ...body, slug: slug.trim() || form.name.trim().slice(0, 64) }),
       });
       await onSaved();
     });
@@ -123,28 +134,32 @@ export const RoleModal: React.FC<{ role?: RoleRow; permissions: PermissionRow[];
     >
       <div className="ops-form-grid">
         <Field label="Name *"><input required minLength={2} maxLength={120} value={form.name} onChange={(e) => set({ name: e.target.value })} /></Field>
-        <Field label="Identifier *" hint={role ? 'Cannot be changed' : 'Lowercase, e.g. qa_lead'}>
-          <input required minLength={2} maxLength={64} disabled={Boolean(role)} value={form.slug} onChange={(e) => set({ slug: e.target.value })} />
-        </Field>
-        <Field label="Dashboard *">
+        <Field label="Account type *">
           <select required value={form.dashboard_archetype} onChange={(e) => set({ dashboard_archetype: e.target.value })}>
-            <option value="" disabled>Select dashboard...</option>
+            <option value="" disabled>-- Choose an account type --</option>
             {choices('archetypes').map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
           </select>
         </Field>
-        <Field label="Ticket form *">
-          <select required value={form.ticket_form_mode} onChange={(e) => set({ ticket_form_mode: e.target.value })}>
-            <option value="" disabled>Select form...</option>
-            {choices('archetypes').map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
-          </select>
-        </Field>
-        <Field label="Rank *" hint="Must be lower than your own">
-          <input type="number" required min={1} max={99} value={form.hierarchy_rank} onChange={(e) => set({ hierarchy_rank: e.target.value })} />
+        <Field label="Access level *" hint="1 to 99. A higher level can manage lower levels. Must be below your own">
+          <input type="number" required min={1} max={fixedRank ? undefined : 99} disabled={fixedRank} value={form.hierarchy_rank} onChange={(e) => set({ hierarchy_rank: e.target.value })} />
         </Field>
       </div>
       <Field label="Description"><input value={form.description} onChange={(e) => set({ description: e.target.value })} /></Field>
+      <AdvancedOptions>
+        <div className="ops-form-grid">
+          <Field label="Identifier" hint={role ? 'Cannot be changed' : 'Technical name. Made from the role name when left empty'}>
+            <input minLength={2} maxLength={64} disabled={Boolean(role)} value={form.slug} onChange={(e) => set({ slug: e.target.value })} />
+          </Field>
+          <Field label="Ticket form">
+            <select value={form.ticket_form_mode} onChange={(e) => set({ ticket_form_mode: e.target.value })}>
+              <option value="">Same as the account type</option>
+              {choices('archetypes').map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
+            </select>
+          </Field>
+        </div>
+      </AdvancedOptions>
       {role && <CheckField label="Role is active" checked={form.is_active} onChange={(is_active) => set({ is_active })} />}
-      <PermissionPicker title="Permissions" permissions={permissions} value={form.permission_keys} onChange={(permission_keys) => set({ permission_keys })} />
+      <PermissionPicker title="What people with this role can do" permissions={permissions} value={form.permission_keys} onChange={(permission_keys) => set({ permission_keys })} />
     </FormModal>
   );
 };
@@ -218,8 +233,8 @@ export const MailboxModal: React.FC<{
     });
 
   return (
-    <FormModal title={mailbox ? `Edit ${mailbox.mailbox_address}` : 'Connect Mailbox'} submitLabel={mailbox ? 'Save Changes' : 'Connect'} onClose={onClose} onSubmit={save} submitting={submitting} error={error}>
-      <Field label="Mailbox address *">
+    <FormModal title={mailbox ? `Edit ${mailbox.mailbox_address}` : 'Connect Email Inbox'} submitLabel={mailbox ? 'Save Changes' : 'Connect'} onClose={onClose} onSubmit={save} submitting={submitting} error={error}>
+      <Field label="Email address *">
         <input type="email" required disabled={Boolean(mailbox)} value={address} onChange={(e) => setAddress(e.target.value)} />
       </Field>
       <div className="ops-form-grid">
@@ -237,7 +252,7 @@ export const MailboxModal: React.FC<{
         </Field>
       </div>
       {provider?.help && <p style={{ fontSize: '12px', color: 'var(--text-subtle)' }}>{provider.help}</p>}
-      {provider?.polled && !pollingEnabled && <FormError message="Mailbox polling is switched off on this server, so this mailbox will not be read." />}
+      {provider?.polled && !pollingEnabled && <FormError message="Checking inboxes is switched off on this server, so this inbox will not be read." />}
       {provider && (
         <div className="ops-form-grid">
           {provider.fields.map((f) => {
@@ -255,14 +270,16 @@ export const MailboxModal: React.FC<{
               </Field>
             );
           })}
-          {provider.polled && (
-            <Field label="Check every (seconds) *">
-              <input type="number" required value={interval} onChange={(e) => setInterval(e.target.value)} />
-            </Field>
-          )}
         </div>
       )}
-      <CheckField label="Mailbox is active" checked={isActive} onChange={setIsActive} />
+      {provider?.polled && (
+        <AdvancedOptions>
+          <Field label="Check every (seconds) *">
+              <input type="number" required value={interval} onChange={(e) => setInterval(e.target.value)} />
+            </Field>
+        </AdvancedOptions>
+      )}
+      <CheckField label="Inbox is active" checked={isActive} onChange={setIsActive} />
     </FormModal>
   );
 };

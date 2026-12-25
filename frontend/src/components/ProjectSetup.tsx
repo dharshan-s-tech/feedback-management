@@ -8,6 +8,7 @@ import { refreshTicketData } from '../lib/refresh';
 import { usePagedList } from '../lib/usePagedList';
 import { useSubmit } from '../lib/useSubmit';
 import { FormError, TableNote } from './Feedback';
+import { useConfirm } from '../lib/confirm';
 import { ListControls } from './ListControls';
 import { CheckField, Field } from './Modal';
 import { TaxonomyModal } from './TaxonomyModal';
@@ -46,6 +47,7 @@ const EMPTY_ROUTE = { module_id: '', leader_name: '', to: '', cc: '', notify_on_
 
 /** The setup tabs of a project page. */
 export const ProjectSetup: React.FC<ProjectSetupProps> = ({ project, tab }) => {
+  const confirm = useConfirm();
   const queryClient = useQueryClient();
   const { labelOf } = useOptions();
   const [msg, setMsg] = useState('');
@@ -120,16 +122,16 @@ export const ProjectSetup: React.FC<ProjectSetupProps> = ({ project, tab }) => {
       await refreshTaxonomy();
     });
 
-  const handleDelete = (kind: 'modules' | 'categories', item: { id: string; name: string }) => {
-    if (!window.confirm(`Delete ${item.name}? Its tickets stay, but lose this label. Archiving keeps it on them.`)) return;
+  const handleDelete = async (kind: 'modules' | 'categories', item: { id: string; name: string }) => {
+    if (!(await confirm({ title: `Delete ${item.name}`, text: 'Its tickets stay, but lose this label. Archiving keeps it on them.', confirmLabel: 'Delete' }))) return;
     return submit(async () => {
       await apiFetch(`/projects/${project.id}/${kind}/${item.id}`, { method: 'DELETE' });
       await Promise.all([refreshTaxonomy(), refreshTicketData(queryClient), refresh('email-routes')]);
     });
   };
 
-  const handleDeleteRoute = (r: RouteRow) => {
-    if (!window.confirm(`Delete the email rule for ${r.module_name}?`)) return;
+  const handleDeleteRoute = async (r: RouteRow) => {
+    if (!(await confirm({ title: 'Delete email rule', text: `Nobody is emailed through the rule for ${r.module_name} any more.`, confirmLabel: 'Delete' }))) return;
     return submit(async () => {
       await apiFetch(`/projects/${project.id}/email-routes/${r.id}`, { method: 'DELETE' });
       setRoute(EMPTY_ROUTE);
@@ -275,7 +277,7 @@ export const ProjectSetup: React.FC<ProjectSetupProps> = ({ project, tab }) => {
                 </Field>
                 <Field label="Role in this project">
                   <select value={assignRoleOverrideId} disabled={!chosenUser} onChange={(e) => setAssignRoleOverrideId(e.target.value)}>
-                    <option value="">Same as the global role</option>
+                    <option value="">Same as their usual role</option>
                     {overrideRoles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
                   </select>
                 </Field>
@@ -339,7 +341,7 @@ export const ProjectSetup: React.FC<ProjectSetupProps> = ({ project, tab }) => {
                       .map((m) => <option key={m.id} value={m.id}>{m.name}{m.status === 'active' ? '' : ' (archived)'}</option>)}
                   </select>
                 </Field>
-                <Field label="Owner / leader *">
+                <Field label="Responsible person *">
                   <input required maxLength={120} value={route.leader_name} onChange={(e) => setRoute({ ...route, leader_name: e.target.value })} />
                 </Field>
                 <Field label="To" hint="Separate addresses with commas"><input value={route.to} onChange={(e) => setRoute({ ...route, to: e.target.value })} /></Field>
@@ -355,7 +357,7 @@ export const ProjectSetup: React.FC<ProjectSetupProps> = ({ project, tab }) => {
 
             <div className="ops-card" style={{ padding: 0, overflowX: 'auto' }}>
               <table className="ops-table">
-                <thead><tr><th>Module</th><th>Leader</th><th>To</th><th>CC</th><th></th></tr></thead>
+                <thead><tr><th>Module</th><th>Responsible</th><th>To</th><th>CC</th><th></th></tr></thead>
                 <tbody>
                   <TableNote colSpan={5} query={routesQuery} isEmpty={!routesQuery.data?.data.length} empty="No email rules yet." />
                   {(routesQuery.data?.data || []).map((r) => (

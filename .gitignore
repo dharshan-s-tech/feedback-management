@@ -26,6 +26,7 @@ frontend/dist-ssr/
 
 # Environment files
 .env
+deploy/.smoke/
 frontend/.env
 *.env.local
 *.env.*.local

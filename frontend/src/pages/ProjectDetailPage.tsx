@@ -3,8 +3,8 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Activity, ArrowLeft, Calendar, Clock, Edit3, FolderGit2, Layers, ListChecks, Mail, Plus, Users } from 'lucide-react';
 import { apiFetch, ProjectDetail } from '../lib/api';
-import { landingRoute } from '../lib/access';
-import { useOptions } from '../lib/options';
+import { HOME_NAMES, landingRoute } from '../lib/access';
+import { projectStatusBadge, useOptions } from '../lib/options';
 import { useStaggerEntrance, useTabPanelTransition } from '../lib/motion';
 import { useAuth } from '../context/AuthContext';
 import { FlagBadge, QueryCard, SpaceBadge } from '../components/Feedback';
@@ -30,7 +30,7 @@ export const ProjectDetailPage: React.FC<{
 }> = ({ onSelectTicket, onRaiseForProject }) => {
   const { projectSlug = '' } = useParams();
   const navigate = useNavigate();
-  const { user } = useAuth();
+  const { user, hasPermission, previewRole } = useAuth();
   const { labelOf } = useOptions();
   const archetype = user!.role.dashboard_archetype;
   const isClient = archetype === 'client';
@@ -60,28 +60,30 @@ export const ProjectDetailPage: React.FC<{
     );
   }
 
-  const can = (permission: string) => project.has_all_permissions || project.effective_permissions.includes(permission);
+  const can = (permission: string) => previewRole ? hasPermission(permission) : project.has_all_permissions || project.effective_permissions.includes(permission);
   const tabs = TABS.filter((t) => (isClient ? t.key === 'tickets' : !('permission' in t) || can(t.permission)));
 
   return (
     <div ref={animRef} className="page-canvas">
       <div className="pd-anim" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', marginBottom: '16px', flexWrap: 'wrap', gap: '12px' }}>
         <div>
+          <nav aria-label="Breadcrumb" style={{ fontSize: '12.5px', color: 'var(--text-subtle)', marginBottom: '8px' }}>
+            <Link to={landingRoute(archetype)} style={{ color: 'var(--primary)' }}>{HOME_NAMES[archetype]}</Link> / <span aria-current="page">{project.name}</span>
+          </nav>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px', flexWrap: 'wrap' }}>
-            <Link to={landingRoute(archetype)} className="btn-secondary" style={{ padding: '4px 10px', fontSize: '12px', textDecoration: 'none' }}>
-              <ArrowLeft size={13} /> Back
-            </Link>
             <FlagBadge flag={project.project_flag} />
             <span className="font-mono" style={{ fontSize: '12px', fontWeight: 700, color: 'var(--primary)' }}>{project.code}</span>
             <SpaceBadge space={project.space_type} />
-            <span className={`badge ${project.status === 'at_risk' ? 'badge-critical' : 'badge-resolved'}`}>{labelOf('project_statuses', project.status)}</span>
+            <span className={projectStatusBadge(project.status)}>{labelOf('project_statuses', project.status)}</span>
           </div>
           <h1 style={{ fontSize: '23px', fontWeight: 700 }}>{project.name}</h1>
           {project.client_org_name && <div style={{ fontSize: '12.5px', color: 'var(--text-subtle)' }}>{project.client_org_name}</div>}
         </div>
-        <button type="button" onClick={() => onRaiseForProject(project.id)} className="btn-primary">
-          <Plus size={14} /> {isClient ? 'Submit Feedback' : 'Raise Ticket'}
-        </button>
+        {(can('ticket:create_client') || (!isClient && can('ticket:create_internal'))) && (
+          <button type="button" onClick={() => onRaiseForProject(project.id)} className="btn-primary">
+            <Plus size={14} /> {isClient ? 'Send Feedback' : 'New Ticket'}
+          </button>
+        )}
       </div>
 
       {tabs.length > 1 && <div className="pd-anim" style={{ marginBottom: '18px' }}><Tabs items={tabs} value={tab} onChange={setTab} /></div>}
@@ -112,8 +114,8 @@ const HealthTab: React.FC<{ project: ProjectDetail; canEdit: boolean }> = ({ pro
       </div>
       <div className="ops-card" style={card}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-          <div style={cardTitle}><Clock size={14} color="var(--primary)" /> SLA Timers</div>
-          {canEdit && <button type="button" className="btn-secondary" onClick={() => setEditingTimers(true)}><Edit3 size={13} /> Edit Timers</button>}
+          <div style={cardTitle}><Clock size={14} color="var(--primary)" /> Time Limits (SLA)</div>
+          {canEdit && <button type="button" className="btn-secondary" onClick={() => setEditingTimers(true)}><Edit3 size={13} /> Edit Time Limits</button>}
         </div>
         <SlaTimerList timers={project.sla_minutes} />
       </div>

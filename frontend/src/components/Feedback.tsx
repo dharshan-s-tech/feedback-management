@@ -1,17 +1,54 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Download } from 'lucide-react';
-import { downloadFile, SpaceType } from '../lib/api';
+import { downloadFile, SpaceType, StatusTone } from '../lib/api';
+import { useOptions } from '../lib/options';
 
-export const FormError: React.FC<{ message?: string | null }> = ({ message }) =>
-  message ? (
-    <div role="alert" style={{ padding: '10px 12px', borderRadius: '6px', backgroundColor: 'var(--urgent-bg)', color: 'var(--urgent-text)', fontSize: '12.5px' }}>
+export const FormError: React.FC<{ message?: string | null }> = ({ message }) => {
+  const box = useRef<HTMLDivElement>(null);
+  // In a long form the button is far below the message, on a phone out of sight
+  useEffect(() => {
+    if (message && box.current?.closest('[role="dialog"]')) box.current.scrollIntoView({ block: 'nearest' });
+  }, [message]);
+  return message ? (
+    <div ref={box} role="alert" style={{ padding: '10px 12px', borderRadius: '6px', backgroundColor: 'var(--urgent-bg)', color: 'var(--urgent-text)', fontSize: '12.5px' }}>
       {message}
     </div>
   ) : null;
+};
 
 /** Clients are not told about spaces, so for them there is nothing to show. */
-export const SpaceBadge: React.FC<{ space: SpaceType | null }> = ({ space }) =>
-  space && <span className={`badge ${space === 'external' ? 'badge-progress' : 'badge-medium'}`}>{space.toUpperCase()}</span>;
+export const SpaceBadge: React.FC<{ space: SpaceType | null }> = ({ space }) => {
+  const { labelOf } = useOptions();
+  return space && <span className={`badge ${space === 'external' ? 'badge-progress' : 'badge-medium'}`}>{labelOf('space_types', space)}</span>;
+};
+
+const TONE_BADGES: Record<StatusTone, string> = {
+  info: 'badge-progress',
+  neutral: 'badge-medium',
+  warning: 'badge-high',
+  danger: 'badge-critical',
+  success: 'badge-resolved',
+};
+
+/** A ticket status in the colour chosen for it in the settings. */
+export const StatusBadge: React.FC<{ status: { name: string; tone: StatusTone } }> = ({ status }) => (
+  <span className={`badge ${TONE_BADGES[status.tone]}`}>{status.name}</span>
+);
+
+/** Card shown when there is nothing yet: what it means, and what to do. */
+export const EmptyState: React.FC<{ icon: React.ComponentType<{ size?: number; color?: string }>; title: string; text: string; children?: React.ReactNode }> = ({
+  icon: Icon,
+  title,
+  text,
+  children,
+}) => (
+  <div className="ops-card" style={{ textAlign: 'center', padding: '32px 24px', marginBottom: '24px' }}>
+    <Icon size={26} color="var(--primary)" />
+    <div style={{ fontSize: '15px', fontWeight: 700, margin: '8px 0 4px' }}>{title}</div>
+    <p style={{ fontSize: '13px', color: 'var(--text-subtle)' }}>{text}</p>
+    {children && <div style={{ marginTop: '14px', display: 'flex', justifyContent: 'center' }}>{children}</div>}
+  </div>
+);
 
 /** The short number of a project; clients do not get one. */
 export const FlagBadge: React.FC<{ flag: number | null }> = ({ flag }) =>
@@ -23,7 +60,7 @@ interface QueryState {
 }
 
 /** Table row shown while a list is loading, failed to load, or is empty. */
-export const TableNote: React.FC<{ colSpan: number; query: QueryState; isEmpty: boolean; empty: string }> = ({ colSpan, query, isEmpty, empty }) =>
+export const TableNote: React.FC<{ colSpan: number; query: QueryState; isEmpty: boolean; empty: React.ReactNode }> = ({ colSpan, query, isEmpty, empty }) =>
   isEmpty ? (
     <tr>
       <td

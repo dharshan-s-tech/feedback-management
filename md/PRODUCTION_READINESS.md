@@ -28,11 +28,31 @@ What was found while preparing Opsdesk for public release, what changed, and wha
 | Redis password, non-root containers | Yes | In `compose.prod.yaml` and the images |
 | Database backups | Yes | Encrypted, daily, 14 days. **You** must copy them off the server |
 | ClamAV | Yes, with untrusted uploads | Runs by default and fails closed |
+| Monitoring | Yes | Watch `/api/v1/health` with an uptime service: alert on anything but 200, and on `"worker": false` |
 | Domain, SMTP account, server | Yes | **You** must provide these |
 
 Setup steps are in the [README](../README.md#production-deployment).
 
+## Proven on the production stack
+
+`sh deploy/smoke-test.sh` starts `compose.prod.yaml` with throw-away secrets and data, checks it and removes it again. CI runs it for every pull request. It needs Docker, about 3 GB of memory and free ports 80 and 443. Run it on a new server before the first launch, not next to a running site.
+
+| Checked | Result |
+| :--- | :--- |
+| All services start healthy, HTTP leads to HTTPS, security headers | Yes, by the script |
+| First administrator only with the setup token, nothing readable without signing in | Yes, by the script |
+| ClamAV accepts a normal file and blocks the EICAR test virus | Yes, by the script |
+| Encrypted backup, then restore of database and files | Yes, by the script |
+| Known critical vulnerabilities in the images | None; CI scans them with Trivy |
+| No service process runs as root (API, worker, Nginx, Redis) | Yes, by the script |
+| Email over STARTTLS with a login: sign-up, confirmation, password reset | Yes, once by hand against a test mail server |
+| Mail server down: the message waits and is sent later | Yes, once by hand |
+| PostgreSQL, Redis or worker restarted | The site recovers by itself, people stay signed in after a Redis restart |
+| 50 requests at the same time on a laptop, 2 API processes, 300 tickets | No errors; ticket list about 48 per second, new tickets about 60 per second |
+
 ## Known limits
+
+- Not tested: a public domain with a Let's Encrypt certificate, and delivery through a real mail provider. Send a test email under Settings after the setup.
 
 - Mailbox polling was tested against an IMAP server over TLS. Google and Microsoft sign-in need your own accounts and were tested only against simulated token servers.
 - The interface loads 560 kB of script (166 kB compressed), and another 450 kB (126 kB compressed) for the ticket list with its charts.

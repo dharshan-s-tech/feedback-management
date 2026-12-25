@@ -10,6 +10,10 @@ type Target =
   | { kind: 'modules'; item?: ProjectModuleItem }
   | { kind: 'categories'; item?: ProjectCategoryItem };
 
+/** Keeps a stored choice visible that can no longer be picked. */
+const Missing: React.FC<{ id: string; rows: Array<{ id: string }>; name: string }> = ({ id, rows, name }) =>
+  id && !rows.some((r) => r.id === id) ? <option value={id}>{name} (inactive)</option> : null;
+
 /** Creates or edits a project module or category. */
 export const TaxonomyModal: React.FC<{ projectId: string; target: Target; onClose: () => void; onSaved: () => Promise<void> }> = ({
   projectId,
@@ -45,8 +49,9 @@ export const TaxonomyModal: React.FC<{ projectId: string; target: Target; onClos
       const shared = { name: form.name.trim(), description: form.description.trim() || null, visibility: form.visibility };
       const extra = isModule
         ? {
-            default_team_id: form.default_team_id || null,
-            default_assignee_id: form.default_assignee_id || null,
+            // Only when changed: the stored ones may have left, which must not block a rename
+            ...(form.default_team_id !== (module?.default_team_id ?? '') && { default_team_id: form.default_team_id || null }),
+            ...(form.default_assignee_id !== (module?.default_assignee_id ?? '') && { default_assignee_id: form.default_assignee_id || null }),
             detail_label: form.detail_label.trim() || null,
           }
         : { default_severity: form.default_severity };
@@ -74,12 +79,14 @@ export const TaxonomyModal: React.FC<{ projectId: string; target: Target; onClos
             <Field label="Default team">
               <select {...bind('default_team_id')}>
                 <option value="">None</option>
+                {teams.data && <Missing id={form.default_team_id} rows={teams.data.data} name="Former team" />}
                 {(teams.data?.data || []).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
               </select>
             </Field>
             <Field label="Default assignee">
               <select {...bind('default_assignee_id')}>
                 <option value="">None</option>
+                {users.data && <Missing id={form.default_assignee_id} rows={staff} name="Former colleague" />}
                 {staff.map((u) => <option key={u.id} value={u.id}>{personLabel(u, u.role.name)}</option>)}
               </select>
             </Field>

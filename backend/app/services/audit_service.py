@@ -54,6 +54,14 @@ def compute_entry_hash(entry: AuditLog, prev_hash: str) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+async def lock_audit(db: AsyncSession) -> None:
+    """
+    Held until commit, so two transactions can never chain onto the same predecessor. A transaction that
+    also locks a ticket row takes this lock first; the other order could deadlock with an ordinary edit.
+    """
+    await db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _AUDIT_LOCK_KEY})
+
+
 async def record_audit(
     db: AsyncSession,
     *,
@@ -71,8 +79,7 @@ async def record_audit(
     actor_role_override: Optional[str] = None,
 ) -> AuditLog:
     """Appends a SHA-256 hash-chained audit log row to PostgreSQL."""
-    # Held until commit, so two transactions can never chain onto the same predecessor
-    await db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _AUDIT_LOCK_KEY})
+    await lock_audit(db)
     prev_hash = (
         await db.execute(select(AuditLog.chain_hash).order_by(desc(AuditLog.seq)).limit(1))
     ).scalar_one_or_none() or GENESIS_HASH

@@ -1,20 +1,24 @@
 import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { X, Send, Paperclip, Download, ShieldAlert, Save, Trash2, Calendar } from 'lucide-react';
-import { apiFetch, TicketRow, WorkflowStatusItem } from '../lib/api';
+import { X, Send, Paperclip, CheckCircle2, MessageSquareWarning, RotateCcw, ShieldAlert, Save, Trash2, Calendar } from 'lucide-react';
+import { apiFetch, QuickReply, TicketRow, WorkflowStatusItem } from '../lib/api';
 import { useOptions } from '../lib/options';
 import { personLabel } from '../lib/people';
 import { refreshTicketData } from '../lib/refresh';
 import { useAuth } from '../context/AuthContext';
-import { useDialog } from '../lib/useDialog';
-import { CheckField, Field } from './Modal';
+import { statusLabel } from '../lib/text';
+import { closeOnBackdrop, useDialog } from '../lib/useDialog';
+import { AdvancedOptions, CheckField, Field } from './Modal';
 import { formatMinutes, SlaTimers } from '../lib/sla';
-import { FormError } from './Feedback';
+import { AttachmentItem } from './AttachmentItem';
+import { Question, useConfirm, useGuardedClose } from '../lib/confirm';
+import { FormError, StatusBadge } from './Feedback';
 import { DurationInput, SlaBadge } from './SlaControls';
 
 interface TicketSchema {
   editable_fields: string[];
-  capabilities: { can_set_sla: boolean };
+  capabilities: { can_set_sla: boolean; has_client: boolean; can_ask_client: boolean; can_unassign: boolean };
+  comment_visibilities: string[];
   sla_minutes: SlaTimers | null;
   modules: Array<{ id: string; name: string }>;
   categories: Array<{ id: string; name: string }>;
@@ -55,7 +59,7 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
   onChanged,
 }) => {
   const { user, hasPermission } = useAuth();
-  const modalRef = useDialog(onClose);
+  const confirm = useConfirm();
   const queryClient = useQueryClient();
   const isClient = user?.role.dashboard_archetype === 'client';
 
@@ -72,14 +76,30 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
   });
   const schema = schemaQuery.data;
   const { choices, labelOf } = useOptions();
+  const quickRepliesQuery = useQuery({
+    queryKey: ['quick-replies'],
+    queryFn: () => apiFetch<{ data: QuickReply[] }>('/quick-replies'),
+    enabled: !isClient && hasPermission('ticket:publish_client_update'),
+  });
+  const quickReplies = quickRepliesQuery.data?.data || [];
 
   // Only the changes; everything else follows the ticket when it is reloaded
   const [edits, setEdits] = useState<Partial<Triage>>({});
+  const hasEdits = Boolean(ticket) && Object.entries(edits).some(([key, value]) => value !== triageOf(ticket!)[key as keyof Triage]);
   const set = (patch: Partial<Triage>) => setEdits((prev) => ({ ...prev, ...patch }));
   const [commentText, setCommentText] = useState('');
-  const canCommentClient = hasPermission('ticket:comment_client');
-  const visibilities = choices('comment_visibilities').filter((c) => c.value !== 'client_public' || canCommentClient);
-  const [commentVisibility, setCommentVisibility] = useState(canCommentClient ? 'client_public' : 'dev_internal');
+  const guardedClose = useGuardedClose(onClose);
+  const close = () => void guardedClose(hasEdits || Boolean(commentText.trim()));
+  const modalRef = useDialog(close);
+  // Staff can have other permissions in a project than elsewhere, so the project decides
+  const canCommentClient = isClient ? hasPermission('ticket:comment_client') : Boolean(schema?.comment_visibilities.includes('client_public'));
+  // Projects of the internal team have no client, so nothing about clients is offered there
+  const hasClient = isClient || Boolean(schema?.capabilities.has_client);
+  const allowed = choices('comment_visibilities').filter((c) => schema?.comment_visibilities.includes(c.value));
+  const staffOnly = allowed.filter((c) => c.value !== 'client_public');
+  const visibilities = hasClient || staffOnly.length === 0 ? allowed : staffOnly;
+  const [chosenVisibility, setCommentVisibility] = useState('');
+  const commentVisibility = [chosenVisibility, 'client_public', 'dev_internal'].find((v) => visibilities.some((c) => c.value === v)) ?? '';
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const [commenting, setCommenting] = useState(false);
@@ -103,9 +123,10 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
         await apiFetch(`/tickets/${ticket.id}`, { method: 'PATCH', body: JSON.stringify(Object.fromEntries(changes)) });
         await reload();
       }
-      setEdits({});
+      // Keeps what was typed while the save was running
+      setEdits((now) => Object.fromEntries(Object.entries(now).filter(([key, value]) => value !== edits[key as keyof Triage])));
     } catch (err: any) {
-      setError(err.message || 'Failed to update ticket');
+      setError(err.message || 'The ticket could not be saved');
     } finally {
       setSaving(false);
     }
@@ -124,23 +145,23 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
           visibility: isClient ? 'client_public' : commentVisibility,
         }),
       });
-      setCommentText('');
+      setCommentText((now) => (now === commentText ? '' : now)); // keeps a comment started meanwhile
       await reload();
     } catch (err: any) {
-      setError(err.message || 'Failed to post comment');
+      setError(err.message || 'The comment could not be sent');
     } finally {
       setCommenting(false);
     }
   };
 
   const handleDeleteComment = async (commentId: string) => {
-    if (!ticket || !window.confirm('Delete this comment?')) return;
+    if (!ticket || !(await confirm({ title: 'Delete comment', text: 'This comment will be removed for everyone.', confirmLabel: 'Delete' }))) return;
     setError('');
     try {
       await apiFetch(`/tickets/${ticket.id}/comments/${commentId}`, { method: 'DELETE' });
       await reload();
     } catch (err: any) {
-      setError(err.message || 'Failed to delete comment');
+      setError(err.message || 'The comment could not be deleted');
     }
   };
 
@@ -155,29 +176,68 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
       await apiFetch('/evidence/upload', { method: 'POST', body: fd });
       await reload();
     } catch (err: any) {
-      setError(err.message || 'Upload rejected');
+      setError(err.message || 'The file could not be uploaded');
     } finally {
       setUploading(false);
     }
   };
 
-  const handleDownloadAttachment = async (attId: string) => {
-    try {
-      const res = await apiFetch<{ download_url: string }>(`/evidence/${attId}/download-url`);
-      window.open(res.download_url, '_blank', 'noopener,noreferrer');
-    } catch (err: any) {
-      setError(err.message || 'Download blocked');
-    }
-  };
-
   const handleSoftDelete = async () => {
-    if (!ticket || !window.confirm(`Delete ticket #${ticket.ticket_number}? It can be recovered from the audit log.`)) return;
+    if (!ticket || !(await confirm({ title: `Delete ticket #${ticket.ticket_number}`, text: 'It disappears from all lists. You can restore it from the activity log.', confirmLabel: 'Delete' }))) return;
     try {
       await apiFetch(`/tickets/${ticket.id}`, { method: 'DELETE' });
       onClose();
       await refreshTicketData(queryClient);
     } catch (err: any) {
-      setError(err.message || 'Delete failed');
+      setError(err.message || 'The ticket could not be deleted');
+    }
+  };
+
+  // The two shortcuts at the top: ask for the reason, then save only that
+  const askAndSend = async (question: Question, path: string, method: string, bodyOf: (text: string) => object) => {
+    const text = await confirm(question);
+    if (!text) return;
+    setError('');
+    try {
+      await apiFetch(`/tickets/${ticketId}${path}`, { method, body: JSON.stringify(bodyOf(text)) });
+      await reload();
+    } catch (err: any) {
+      setError(err.message || 'The ticket could not be saved');
+    }
+  };
+
+  const handleReopen = () =>
+    askAndSend(
+      { title: 'Reopen ticket', text: 'Tell us what is still wrong. Your text is added as a comment.', ask: 'Reason *', confirmLabel: 'Reopen' },
+      '/reopen',
+      'POST',
+      (reason) => ({ reason })
+    );
+
+  const handleBlock = () =>
+    askAndSend(
+      { title: 'Blocked / needs info', text: 'Support and the team lead see that this ticket cannot continue. The client does not.', ask: 'What is missing or blocking it? *', confirmLabel: 'Flag as Blocked' },
+      '',
+      'PATCH',
+      (blocker_reason) => ({ is_blocked: true, blocker_reason })
+    );
+
+  const handleAskClient = () =>
+    askAndSend(
+      { title: 'Ask the client', text: 'The client sees your question, and the ticket waits for the answer. Use plain language.', ask: 'Question *', confirmLabel: 'Send Question' },
+      '/ask-client',
+      'POST',
+      (question) => ({ question })
+    );
+
+  const handleConfirm = async () => {
+    if (!(await confirm({ title: 'Is everything solved?', text: 'The ticket is then finished. If something is still wrong, use Reopen instead.', confirmLabel: 'Yes, it is solved' }))) return;
+    setError('');
+    try {
+      await apiFetch(`/tickets/${ticketId}/confirm`, { method: 'POST' });
+      await reload();
+    } catch (err: any) {
+      setError(err.message || 'The ticket could not be saved');
     }
   };
 
@@ -192,15 +252,14 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
     current && !options.some((o) => o.id === current.id) ? <option value={current.id}>{current.name}</option> : null;
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
+    <div className="modal-overlay" onMouseDown={closeOnBackdrop(close)}>
       <div
         ref={modalRef}
         role="dialog"
         tabIndex={-1}
         aria-modal="true"
         aria-label={ticket?.subject ?? 'Ticket'}
-        className="modal-content"
-        onClick={(e) => e.stopPropagation()}
+        className="modal-content ticket-drawer"
         style={{ maxWidth: '1040px', maxHeight: '92vh' }}
       >
         {!ticket ? (
@@ -224,6 +283,7 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
                 display: 'flex',
                 justifyContent: 'space-between',
                 alignItems: 'flex-start',
+                flexWrap: 'wrap',
                 gap: '16px',
               }}
             >
@@ -234,12 +294,11 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
                   </span>
                   <span className="badge badge-progress">{ticket.project.name}</span>
                   <span className={`badge badge-${ticket.severity}`}>{labelOf('severities', ticket.severity)}</span>
-                  <span className={`badge ${ticket.status.is_closed ? 'badge-resolved' : 'badge-progress'}`}>
-                    {ticket.status.name}
-                  </span>
+                  <StatusBadge status={ticket.status} />
                   {ticket.is_blocked && !isClient && (
                     <span className="badge badge-critical">BLOCKED</span>
                   )}
+                  {ticket.reopened_by_client && <span className="badge badge-high">Reopened by client</span>}
                   <SlaBadge sla={ticket.sla} isClosed={ticket.status.is_closed} />
                 </div>
                 <h2 style={{ fontSize: '17px', fontWeight: 700 }}>{ticket.subject}</h2>
@@ -247,19 +306,31 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
                   Raised by {ticket.raised_by_name}
                   {isClient
                     ? ` on ${new Date(ticket.created_at).toLocaleDateString()}`
-                    : ` via ${ticket.source_label} · Aging: ${Math.floor(ticket.aging_minutes / 60)}h ${ticket.aging_minutes % 60}m`}
+                    : ` via ${ticket.source_label} · ${ticket.status.is_closed ? 'Was open for' : 'Open for'} ${Math.floor(ticket.aging_minutes / 60)}h ${ticket.aging_minutes % 60}m`}
                 </div>
               </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                {ticket.can_confirm && canCommentClient && (
+                  <button type="button" onClick={handleConfirm} className="btn-primary"><CheckCircle2 size={13} /> Confirm Solved</button>
+                )}
+                {ticket.status.is_closed && canCommentClient && (
+                  <button type="button" onClick={handleReopen} className="btn-secondary"><RotateCcw size={13} /> Reopen</button>
+                )}
+                {!ticket.status.is_closed && ticket.is_client_visible && schema?.capabilities.can_ask_client && (
+                  <button type="button" onClick={handleAskClient} className="btn-secondary"><MessageSquareWarning size={13} /> Ask Client</button>
+                )}
+                {!ticket.status.is_closed && !ticket.is_blocked && can('is_blocked') && (
+                  <button type="button" onClick={handleBlock} className="btn-secondary"><ShieldAlert size={13} /> Blocked / Needs Info</button>
+                )}
                 {!isClient && hasPermission('ticket:delete') && (
-                  <button type="button" onClick={handleSoftDelete} className="btn-danger" title="Soft delete (recoverable in Audit Log)">
+                  <button type="button" onClick={handleSoftDelete} className="btn-danger" title="Deleted tickets can be restored from the activity log">
                     <Trash2 size={13} />
                     <span>Delete</span>
                   </button>
                 )}
-                <button aria-label="Close" type="button" onClick={onClose} style={{ background: 'none', border: 'none', cursor: 'pointer' }}>
-                  <X size={18} />
+                <button type="button" onClick={close} className="btn-secondary">
+                  <X size={14} /> Close
                 </button>
               </div>
             </div>
@@ -270,13 +341,44 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
               </div>
             )}
 
+            {/* What people change most, always in view */}
+            {!isClient && schema && triage && (
+              <div className="ops-form-grid" style={{ padding: '12px 24px', borderBottom: '1px solid var(--border-subtle)', flexShrink: 0, backgroundColor: 'var(--bg-card-subtle)', alignItems: 'end', fontSize: '12.5px' }}>
+                <Field label="Status">
+                  <select disabled={!can('status_id')} value={triage.status_id} onChange={(e) => set({ status_id: e.target.value })}>
+                    {stored(ticket.status, schema.statuses)}
+                    {schema.statuses.map((s) => {
+                      const needs = [s.requires_remarks && 'remarks', s.requires_deadline && 'deadline'].filter(Boolean).join(' + ');
+                      return <option key={s.id} value={s.id}>{statusLabel(s, schema.statuses)}{needs ? ` (needs ${needs})` : ''}</option>;
+                    })}
+                  </select>
+                </Field>
+                <Field label="Action owner">
+                  <select disabled={!canAssign} value={triage.action_owner_id} onChange={(e) => set({ action_owner_id: e.target.value })}>
+                    <option value="" disabled={Boolean(ticket.action_owner) && !schema.capabilities.can_unassign}>Unassigned</option>
+                    {stored(ticket.action_owner, schema.assignable_users)}
+                    {schema.assignable_users.map((u) => <option key={u.id} value={u.id}>{personLabel(u, u.role)}</option>)}
+                  </select>
+                </Field>
+                <Field label={`Deadline${nextStatus?.requires_deadline ? ' * (required)' : ''}`}>
+                  <input type="date" disabled={!can('deadline_date')} value={triage.deadline_date} onChange={(e) => set({ deadline_date: e.target.value })} />
+                </Field>
+                {canSave && (
+                  <button type="button" onClick={handleSaveTriage} disabled={saving} className="btn-primary" style={{ justifyContent: 'center', height: '36px' }}>
+                    <Save size={14} />
+                    <span>{saving ? 'Saving...' : 'Save Changes'}</span>
+                  </button>
+                )}
+              </div>
+            )}
+
             {/* Body Split */}
             <div style={{ display: 'grid', gridTemplateColumns: isClient ? '1fr' : '1.35fr 1fr', overflowY: 'auto', flex: 1 }}>
               {/* Left: Descriptions, Translation & Thread */}
               <div style={{ padding: '20px 24px', borderRight: isClient ? 'none' : '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: '16px' }}>
                 <div className="ops-card" style={{ backgroundColor: 'var(--bg-card-subtle)', padding: '14px' }}>
                   <div style={{ fontSize: '11px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-subtle)', marginBottom: '6px' }}>
-                    {isClient ? 'Your feedback' : 'Original Request'}
+                    {isClient ? 'Feedback' : 'Original Request'}
                   </div>
                   <div style={{ fontSize: '13.5px', whiteSpace: 'pre-wrap' }}>{ticket.original_description}</div>
                   {Object.entries(ticket.custom_fields ?? {}).map(([label, value]) => (
@@ -289,7 +391,7 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
                 {!isClient && ticket.bs_translated_brief && (
                   <div className="ops-card" style={{ borderColor: 'var(--primary)', padding: '14px' }}>
                     <div style={{ fontSize: '11px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--primary)', marginBottom: '6px' }}>
-                      Brief for the Developers
+                      Team Summary
                     </div>
                     <div style={{ fontSize: '13.5px', whiteSpace: 'pre-wrap' }}>{ticket.bs_translated_brief}</div>
                   </div>
@@ -315,7 +417,7 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
                       <span>{uploading ? 'Uploading...' : 'Upload File'}</span>
                       <input
                         type="file"
-                        hidden
+                        className="visually-hidden"
                         disabled={uploading}
                         onChange={(e) => {
                           const file = e.target.files?.[0];
@@ -326,19 +428,7 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
                     </label>
                   </div>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-                    {ticket.attachments.map((att) => (
-                      <button
-                        key={att.id}
-                        type="button"
-                        onClick={() => handleDownloadAttachment(att.id)}
-                        className="btn-secondary"
-                        style={{ padding: '6px 10px', fontSize: '12px' }}
-                      >
-                        <Download size={13} />
-                        <span>{att.file_name}</span>
-                        {!isClient && <span className="badge badge-resolved" style={{ fontSize: '10px' }}>{att.scan_verdict}</span>}
-                      </button>
-                    ))}
+                    {ticket.attachments.map((att) => <AttachmentItem key={att.id} attachment={att} showVerdict={!isClient} onError={setError} />)}
                   </div>
                 </div>
 
@@ -379,38 +469,45 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
                     ))}
                   </div>
 
-                  <form onSubmit={handlePostComment} style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                    {!isClient && (
-                      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                        {visibilities.map((c) => (
-                          <button
-                            key={c.value}
-                            type="button"
-                            aria-pressed={commentVisibility === c.value}
-                            onClick={() => setCommentVisibility(c.value)}
-                            className={commentVisibility === c.value ? 'btn-primary' : 'btn-secondary'}
-                            style={{ padding: '4px 10px', fontSize: '11.5px' }}
-                          >
-                            {c.label}
-                          </button>
-                        ))}
+                  {(isClient ? canCommentClient : visibilities.length > 0) && (
+                    <form onSubmit={handlePostComment} style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                      {!isClient && (
+                        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                          {visibilities.map((c) => (
+                            <button
+                              key={c.value}
+                              type="button"
+                              aria-pressed={commentVisibility === c.value}
+                              onClick={() => setCommentVisibility(c.value)}
+                              className={commentVisibility === c.value ? 'btn-primary' : 'btn-secondary'}
+                              style={{ padding: '4px 10px', fontSize: '11.5px' }}
+                            >
+                              {c.label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {!isClient && hasClient && (
+                        <small style={{ color: 'var(--text-subtle)' }}>
+                          {commentVisibility === 'client_public' ? 'The client will see this comment.' : 'Hidden from the client.'}
+                        </small>
+                      )}
+                      <div style={{ display: 'flex', gap: '8px' }}>
+                        <input
+                          type="text"
+                          aria-label="Comment"
+                          value={commentText}
+                          onChange={(e) => setCommentText(e.target.value)}
+                          placeholder={isClient ? 'Write a message to the support team' : 'Add a comment'}
+                          style={{ flex: 1, height: '36px', padding: '0 12px', fontSize: '13px' }}
+                        />
+                        <button type="submit" disabled={commenting || !commentText.trim()} className="btn-primary">
+                          <Send size={13} />
+                          <span>{commenting ? 'Sending...' : 'Send'}</span>
+                        </button>
                       </div>
-                    )}
-                    <div style={{ display: 'flex', gap: '8px' }}>
-                      <input
-                        type="text"
-                        aria-label="Comment"
-                        value={commentText}
-                        onChange={(e) => setCommentText(e.target.value)}
-                        placeholder={isClient ? 'Write a message to the support team' : 'Add a comment'}
-                        style={{ flex: 1, height: '36px', padding: '0 12px', fontSize: '13px' }}
-                      />
-                      <button type="submit" disabled={commenting || !commentText.trim()} className="btn-primary">
-                        <Send size={13} />
-                        <span>{commenting ? 'Sending...' : 'Send'}</span>
-                      </button>
-                    </div>
-                  </form>
+                    </form>
+                  )}
                 </div>
               </div>
 
@@ -422,17 +519,8 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
               )}
               {!isClient && schema && triage && (
                 <div style={{ padding: '20px 22px', display: 'flex', flexDirection: 'column', gap: '12px', fontSize: '12.5px' }}>
-                  <div style={{ fontSize: '12px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-subtle)' }}>Triage</div>
+                  <div style={{ fontSize: '12px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-subtle)' }}>Ticket Details</div>
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
-                    <Field label="Status">
-                      <select disabled={!can('status_id')} value={triage.status_id} onChange={(e) => set({ status_id: e.target.value })}>
-                        {stored(ticket.status, schema.statuses)}
-                        {schema.statuses.map((s) => {
-                          const needs = [s.requires_remarks && 'remarks', s.requires_deadline && 'deadline'].filter(Boolean).join(' + ');
-                          return <option key={s.id} value={s.id}>{s.name}{needs ? ` (needs ${needs})` : ''}</option>;
-                        })}
-                      </select>
-                    </Field>
                     <Field label="Severity">
                       <select disabled={!can('severity')} value={triage.severity} onChange={(e) => set({ severity: e.target.value })}>
                         {schema.severities.map((sv) => <option key={sv} value={sv}>{labelOf('severities', sv)}</option>)}
@@ -452,38 +540,36 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
                         {schema.categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                       </select>
                     </Field>
-                    <Field label="Action owner">
-                      <select disabled={!canAssign} value={triage.action_owner_id} onChange={(e) => set({ action_owner_id: e.target.value })}>
-                        <option value="">Unassigned</option>
-                        {stored(ticket.action_owner, schema.assignable_users)}
-                        {schema.assignable_users.map((u) => <option key={u.id} value={u.id}>{personLabel(u, u.role)}</option>)}
-                      </select>
-                    </Field>
-                    <Field label={`Deadline${nextStatus?.requires_deadline ? ' * (Deadline req)' : ''}`}>
-                      <input type="date" disabled={!can('deadline_date')} value={triage.deadline_date} onChange={(e) => set({ deadline_date: e.target.value })} />
-                    </Field>
                   </div>
 
                   {can('bs_translated_brief') && (
-                    <Field label="Brief for the developers">
+                    <Field label="Team summary" hint={`Explains the request to the developers.${hasClient ? ' Hidden from the client' : ''}`}>
                       <textarea rows={2} value={triage.bs_translated_brief} onChange={(e) => set({ bs_translated_brief: e.target.value })} />
                     </Field>
                   )}
-                  {can('client_status_note') && (
-                    <Field label="Status update for the client">
-                      <textarea rows={2} value={triage.client_status_note} onChange={(e) => set({ client_status_note: e.target.value })} />
-                    </Field>
+                  {hasClient && can('client_status_note') && (
+                    <>
+                      <Field label="Status update for the client">
+                        <textarea rows={2} value={triage.client_status_note} onChange={(e) => set({ client_status_note: e.target.value })} />
+                      </Field>
+                      {quickReplies.length > 0 && (
+                        <Field label="Use a quick reply"><select value="" onChange={(e) => set({ client_status_note: quickReplies.find((r) => r.id === e.target.value)?.content })}>
+                          <option value="">-- Choose a text --</option>
+                          {quickReplies.map((r) => <option key={r.id} value={r.id}>{r.title}</option>)}
+                        </select></Field>
+                      )}
+                    </>
                   )}
-                  <Field label={`Internal remarks${nextStatus?.requires_remarks ? ' * (Remarks req)' : ''}`}>
+                  <Field label={`Internal remarks${nextStatus?.requires_remarks ? ' * (required)' : ''}`}>
                     <textarea rows={2} disabled={!can('remarks')} value={triage.remarks} onChange={(e) => set({ remarks: e.target.value })} />
                   </Field>
-                  <CheckField label="Visible to the client" disabled={!can('is_client_visible')} checked={triage.is_client_visible} onChange={(is_client_visible) => set({ is_client_visible })} />
+                  {hasClient && <CheckField label="Visible to the client" disabled={!can('is_client_visible')} checked={triage.is_client_visible} onChange={(is_client_visible) => set({ is_client_visible })} />}
 
                   <div style={{ padding: '10px', borderRadius: '8px', border: '1px solid var(--border-subtle)', backgroundColor: 'var(--bg-card-subtle)' }}>
                     <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontWeight: 600 }}>
                       <input type="checkbox" disabled={!can('is_blocked')} checked={triage.is_blocked} onChange={(e) => set({ is_blocked: e.target.checked })} />
                       <ShieldAlert size={14} color="var(--urgent-dot)" />
-                      <span>Flag Ticket as Blocked</span>
+                      <span>Mark as blocked</span>
                     </label>
                     {triage.is_blocked && (
                       <input
@@ -498,24 +584,25 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
                     )}
                   </div>
 
+                  <AdvancedOptions key={ticket.id} title="Time limit, emails and notes" defaultOpen={triage.sla_enabled || Boolean(ticket.meeting_notes?.length)}>
                   <div style={{ padding: '10px', borderRadius: '8px', border: '1px solid var(--border-subtle)', backgroundColor: 'var(--bg-card-subtle)', display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '8px' }}>
-                    <CheckField label="SLA timer" disabled={!canSetSla} checked={triage.sla_enabled} onChange={(sla_enabled) => set({ sla_enabled })} />
+                    <CheckField label="Time limit (SLA)" disabled={!canSetSla} checked={triage.sla_enabled} onChange={(sla_enabled) => set({ sla_enabled })} />
                     {triage.sla_enabled && (
                       <DurationInput
                         key={ticket.sla?.minutes}
-                        label="SLA duration"
+                        label="Time limit"
                         disabled={!canSetSla}
                         minutes={triage.sla_minutes}
                         onChange={(sla_minutes) => set({ sla_minutes })}
                         placeholder={formatMinutes(schema.sla_minutes?.[triage.severity])}
                       />
                     )}
-                    {canSetSla && triage.sla_enabled && <small style={{ color: 'var(--text-subtle)' }}>A changed duration counts from the moment you save.</small>}
+                    {canSetSla && triage.sla_enabled && <small style={{ color: 'var(--text-subtle)' }}>A changed time limit counts from the moment you save.</small>}
                   </div>
 
                   {ticket.routing_preview && (
                     <div style={{ fontSize: '11.5px', color: 'var(--text-subtle)', padding: '8px 10px', borderRadius: '6px', backgroundColor: 'var(--bg-card-subtle)' }}>
-                      <div><strong>Email Route Leader:</strong> {ticket.routing_preview.leader}</div>
+                      <div><strong>Responsible for emails:</strong> {ticket.routing_preview.leader}</div>
                       <div><strong>To:</strong> {ticket.routing_preview.to_emails.join(', ') || '-'}</div>
                       <div><strong>CC:</strong> {ticket.routing_preview.cc_emails.join(', ') || '-'}</div>
                     </div>
@@ -531,13 +618,7 @@ export const TicketDetailDrawer: React.FC<TicketDetailDrawerProps> = ({
                       ))}
                     </div>
                   )}
-
-                  {canSave && (
-                    <button type="button" onClick={handleSaveTriage} disabled={saving} className="btn-primary" style={{ justifyContent: 'center', height: '36px' }}>
-                      <Save size={14} />
-                      <span>{saving ? 'Saving...' : 'Save Changes'}</span>
-                    </button>
-                  )}
+                  </AdvancedOptions>
                 </div>
               )}
             </div>

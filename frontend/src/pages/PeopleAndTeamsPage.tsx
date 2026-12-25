@@ -3,7 +3,9 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { UserPlus, UserRound, Users } from 'lucide-react';
 import { apiFetch, ProjectItem } from '../lib/api';
 import { RoleRow, TeamRow, UserRow } from '../lib/people';
+import { useConfirm } from '../lib/confirm';
 import { useOptions } from '../lib/options';
+import { PAGE_NAMES } from '../lib/access';
 import { refreshTicketData } from '../lib/refresh';
 import { usePagedList } from '../lib/usePagedList';
 import { useSubmit } from '../lib/useSubmit';
@@ -17,7 +19,8 @@ import { TeamModal, UserModal } from '../components/PeopleModals';
 const smallButton = { padding: '3px 9px', fontSize: '11.5px' };
 
 export const PeopleAndTeamsPage: React.FC = () => {
-  const { user: me, hasPermission } = useAuth();
+  const { user: me, hasPermission, refreshUser } = useAuth();
+  const confirm = useConfirm();
   const queryClient = useQueryClient();
   const { labelOf } = useOptions();
   const { submit, submitting, error } = useSubmit();
@@ -62,11 +65,12 @@ export const PeopleAndTeamsPage: React.FC = () => {
 
   // Names and memberships are shown on many pages
   const refresh = () =>
-    Promise.all(
-      ['rbac-users', 'rbac-users-profile-lookup', 'rbac-teams', 'projects', 'project-members', 'ticket-schema', 'bs-hub'].map((key) =>
+    Promise.all([
+      refreshUser(), // the own account can be among the changed ones
+      ...['rbac-users', 'rbac-users-profile-lookup', 'rbac-teams', 'projects', 'project-members', 'ticket-schema', 'bs-hub'].map((key) =>
         queryClient.invalidateQueries({ queryKey: [key] })
-      )
-    );
+      ),
+    ]);
 
   const run = (action: () => Promise<string>) => {
     setMsg('');
@@ -83,24 +87,24 @@ export const PeopleAndTeamsPage: React.FC = () => {
       return u.is_active ? `${u.name} was deactivated.` : `${u.name} can sign in now.`;
     });
 
-  const handleResetPassword = (u: UserRow) => {
-    if (!window.confirm(`Reset the password of ${u.name}? They will be signed out everywhere.`)) return;
+  const handleResetPassword = async (u: UserRow) => {
+    if (!(await confirm({ title: 'Reset password', text: `${u.name} gets a new temporary password and is signed out everywhere.`, confirmLabel: 'Reset password' }))) return;
     return run(async () => {
       const res = await apiFetch<{ temporary_password: string }>(`/rbac/users/${u.id}/reset-password`, { method: 'POST' });
       return `Temporary password for ${u.email} (shown once): ${res.temporary_password}`;
     });
   };
 
-  const handleResetTwoFactor = (u: UserRow) => {
-    if (!window.confirm(`Turn off two-factor sign-in for ${u.name}? Only do this after checking who is asking.`)) return;
+  const handleResetTwoFactor = async (u: UserRow) => {
+    if (!(await confirm({ title: 'Reset two-factor sign-in', text: `Two-factor sign-in is turned off for ${u.name}. Only do this after checking who is asking.`, confirmLabel: 'Reset' }))) return;
     return run(async () => {
       await apiFetch(`/rbac/users/${u.id}/reset-2fa`, { method: 'POST' });
       return `Two-factor sign-in was reset for ${u.name}.`;
     });
   };
 
-  const handleDeleteUser = (u: UserRow) => {
-    if (!window.confirm(`Delete the account of ${u.name}? Their ${u.active_tickets} open ticket(s) become unassigned. This cannot be undone; deactivating can.`)) return;
+  const handleDeleteUser = async (u: UserRow) => {
+    if (!(await confirm({ title: `Delete ${u.name}`, text: `Their ${u.active_tickets} open ticket(s) become unassigned. This cannot be undone. Deactivating the account can.`, confirmLabel: 'Delete' }))) return;
     return run(async () => {
       await apiFetch(`/rbac/users/${u.id}`, { method: 'DELETE' });
       await refreshTicketData(queryClient);
@@ -108,8 +112,8 @@ export const PeopleAndTeamsPage: React.FC = () => {
     });
   };
 
-  const handleDeleteTeam = (t: TeamRow) => {
-    if (!window.confirm(`Delete the team ${t.name}? Its members lose the project access they had through it.`)) return;
+  const handleDeleteTeam = async (t: TeamRow) => {
+    if (!(await confirm({ title: `Delete ${t.name}`, text: 'Its members lose the project access they had through this team.', confirmLabel: 'Delete' }))) return;
     return run(async () => {
       await apiFetch(`/rbac/teams/${t.id}`, { method: 'DELETE' });
       return `Team ${t.name} was deleted.`;
@@ -120,9 +124,9 @@ export const PeopleAndTeamsPage: React.FC = () => {
     <div ref={animRef} className="page-canvas">
       <div className="ppl-anim" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', marginBottom: '18px', flexWrap: 'wrap', gap: '12px' }}>
         <div>
-          <h1 style={{ fontSize: '23px', fontWeight: 700 }}>People & Teams</h1>
+          <h1 style={{ fontSize: '23px', fontWeight: 700 }}>{PAGE_NAMES.people}</h1>
           <p style={{ fontSize: '13px', color: 'var(--text-subtle)' }}>
-            Approve registered staff, manage reporting hierarchy, and organize developer & support teams.
+            Approve new people, choose what they can do and who they report to, and organize teams.
           </p>
         </div>
 
@@ -184,14 +188,14 @@ export const PeopleAndTeamsPage: React.FC = () => {
 
       {tab === 'users' ? (
         <>
-          <ListControls list={userList} placeholder="Search name, user ID, email, role or status" />
+          <ListControls list={userList} placeholder="Search name, username, email, role or status" />
           <div className="ops-card ppl-anim" style={{ padding: 0, overflowX: 'auto' }}>
             <table className="ops-table">
               <thead>
-                <tr><th>Name</th><th>Email</th><th>Role</th><th>Project Flags</th><th>Seniority</th><th>Reports To</th><th>Status</th><th>2FA</th><th>Active Tickets</th><th></th></tr>
+                <tr><th>Name</th><th>Email</th><th>Role</th><th>Project Flags</th><th>Seniority</th><th>Reports To</th><th>Status</th><th>Last Active</th><th>Two-factor</th><th>Active Tickets</th><th></th></tr>
               </thead>
               <tbody>
-                <TableNote colSpan={10} query={usersQuery} isEmpty={userList.visible.length === 0} empty="No matching users." />
+                <TableNote colSpan={11} query={usersQuery} isEmpty={userList.visible.length === 0} empty="No matching users." />
                 {userList.visible.map((u) => (
                   <tr key={u.id}>
                     <td>
@@ -201,14 +205,15 @@ export const PeopleAndTeamsPage: React.FC = () => {
                     <td>{u.email}</td>
                     <td>
                       <span className="badge badge-progress">{u.role.name}</span>
-                      {u.granted_permissions.length > 0 && <div style={{ fontSize: '11px', color: 'var(--text-subtle)', marginTop: '3px' }}>+{u.granted_permissions.length} personal</div>}
+                      {u.granted_permissions.length > 0 && <div style={{ fontSize: '11px', color: 'var(--text-subtle)', marginTop: '3px' }}>+{u.granted_permissions.length} extra permission(s)</div>}
                     </td>
                     <td><ProjectFlags flags={u.project_flags} codeOf={codeOf} /></td>
                     <td>{labelOf('seniorities', u.seniority)}</td>
                     <td>{u.reports_to_name || '—'}</td>
                     <td><span className={`badge ${u.is_active ? 'badge-resolved' : u.pending_approval ? 'badge-high' : 'badge-medium'}`}>{stateOf(u)}</span></td>
-                    <td>{u.two_factor_enabled ? 'On' : 'Off'}</td>
-                    <td className="font-mono">{u.active_tickets}</td>
+                    <td title={u.last_active_at ? new Date(u.last_active_at).toLocaleString() : undefined}>{u.last_active_at ? new Date(u.last_active_at).toLocaleDateString() : canManageUsers ? 'Not yet' : '—'}</td>
+                    <td>{u.two_factor_enabled === null ? '—' : u.two_factor_enabled ? 'On' : 'Off'}</td>
+                    <td className="font-mono">{u.active_tickets ?? '—'}</td>
                     <td>
                       {canManageUsers && u.can_manage && (
                         <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', minWidth: '150px' }}>
@@ -220,7 +225,7 @@ export const PeopleAndTeamsPage: React.FC = () => {
                               </button>
                               <button type="button" disabled={submitting} onClick={() => handleResetPassword(u)} className="btn-secondary" style={smallButton}>Reset password</button>
                               {u.two_factor_enabled && (
-                                <button type="button" disabled={submitting} onClick={() => handleResetTwoFactor(u)} className="btn-secondary" style={smallButton}>Reset 2FA</button>
+                                <button type="button" disabled={submitting} onClick={() => handleResetTwoFactor(u)} className="btn-secondary" style={smallButton}>Reset two-factor</button>
                               )}
                               <button type="button" disabled={submitting} onClick={() => handleDeleteUser(u)} className="btn-secondary" style={smallButton}>Delete</button>
                             </>

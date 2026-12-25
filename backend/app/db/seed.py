@@ -4,47 +4,14 @@ from typing import Dict, List
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.permissions import PERMISSION_CATALOG
 from app.models import Permission, Role, WorkflowStatus
-
-PERMISSION_CATALOG: List[tuple[str, str, str]] = [
-    ("role:manage", "roles", "Create, edit, and assign dynamic roles and permission matrices"),
-    ("user:manage", "users", "Create, edit, deactivate users and manage reporting hierarchy"),
-    ("team:manage", "users", "Create teams and manage team memberships"),
-    ("team:view_workload", "users", "View developer and support team workload across projects"),
-    ("project:create", "projects", "Create new internal or external projects"),
-    ("project:configure", "projects", "Update project details and health summaries"),
-    ("project:view_all", "projects", "View all internal and external projects without explicit membership"),
-    ("project:view_internal", "projects", "View all Internal Space projects without explicit membership"),
-    ("project:view_external", "projects", "View all External Space projects without explicit membership"),
-    ("project:delete", "projects", "Permanently delete projects with all their tickets and evidence"),
-    ("project:assign_members", "projects", "Assign teams and users down the hierarchy to projects"),
-    ("taxonomy:manage", "projects", "Create, edit, archive, and delete per-project modules and categories"),
-    ("status:manage", "projects", "Create and configure dynamic workflow statuses and auto-close rules"),
-    ("ticket:create_client", "tickets", "Raise tickets/feedback from customer perspective"),
-    ("ticket:create_internal", "tickets", "Raise internal or technical tickets"),
-    ("ticket:triage", "tickets", "Triage tickets, set deadlines, remarks, and action owners"),
-    ("ticket:translate", "tickets", "Write Business Support translations for developers"),
-    ("ticket:assign", "tickets", "Assign or reassign tickets across teams and specialists"),
-    ("ticket:assign_juniors", "tickets", "Delegate tickets to direct junior reports"),
-    ("ticket:update_dev_status", "tickets", "Update development status and blocker state"),
-    ("ticket:publish_client_update", "tickets", "Publish curated client-visible status notes"),
-    ("ticket:comment_internal", "tickets", "Post internal engineering or business support notes"),
-    ("ticket:comment_client", "tickets", "Post client-visible replies"),
-    ("ticket:delete", "tickets", "Soft-delete tickets/observations"),
-    ("meeting:manage", "tickets", "Create and link meeting notes to project tickets"),
-    ("email_route:manage", "comms", "Configure module email To/CC routing and source mailboxes"),
-    ("email_log:view", "comms", "Inspect outbound and inbound email delivery logs"),
-    ("audit:view", "audit", "View cryptographic audit trail and trace selected IDs"),
-    ("audit:recover", "audit", "Recover soft-deleted tickets/observations"),
-    ("survey:view", "analytics", "View survey charts and module/severity metrics"),
-    ("export:excel", "analytics", "Export filtered tables to Excel (.xlsx)"),
-]
 
 ROLE_PRESETS: List[dict] = [
     {
         "slug": "super_admin",
         "name": "Super Admin",
-        "description": "Full platform governance, dynamic role creation, and hierarchical project assignment.",
+        "description": "Can do everything, including creating roles and choosing what they may do.",
         "dashboard_archetype": "admin",
         "ticket_form_mode": "admin",
         "hierarchy_rank": 100,
@@ -54,7 +21,7 @@ ROLE_PRESETS: List[dict] = [
     {
         "slug": "admin",
         "name": "Admin",
-        "description": "Configures internal/external spaces, projects, dynamic taxonomies, statuses, and teams.",
+        "description": "Sets up projects, ticket statuses, people and teams.",
         "dashboard_archetype": "admin",
         "ticket_form_mode": "admin",
         "hierarchy_rank": 80,
@@ -64,7 +31,7 @@ ROLE_PRESETS: List[dict] = [
     {
         "slug": "business_support",
         "name": "Business Support",
-        "description": "Bridges clients and dev teams: cross-project visibility, requirement translation, and client reporting.",
+        "description": "Reviews client requests, explains them to the developers and keeps clients informed.",
         "dashboard_archetype": "business_support",
         "ticket_form_mode": "business_support",
         "hierarchy_rank": 60,
@@ -95,7 +62,7 @@ ROLE_PRESETS: List[dict] = [
     {
         "slug": "lead_dev",
         "name": "Lead Developer",
-        "description": "Leads technical delivery on assigned projects and delegates work to reporting juniors.",
+        "description": "Leads the work on their projects and assigns tickets to their team.",
         "dashboard_archetype": "developer",
         "ticket_form_mode": "developer",
         "hierarchy_rank": 40,
@@ -115,7 +82,7 @@ ROLE_PRESETS: List[dict] = [
     {
         "slug": "junior_dev",
         "name": "Junior Developer",
-        "description": "Works on tickets within assigned internal/external projects.",
+        "description": "Works on tickets in the projects they belong to.",
         "dashboard_archetype": "developer",
         "ticket_form_mode": "developer",
         "hierarchy_rank": 20,
@@ -130,7 +97,7 @@ ROLE_PRESETS: List[dict] = [
     {
         "slug": "client",
         "name": "Client",
-        "description": "External stakeholder accessing only assigned external projects and client-visible modules.",
+        "description": "Sends feedback about their own projects and follows it.",
         "dashboard_archetype": "client",
         "ticket_form_mode": "client",
         "hierarchy_rank": 10,
@@ -145,15 +112,15 @@ ROLE_PRESETS: List[dict] = [
 ]
 
 DEFAULT_STATUSES: List[dict] = [
-    {"name": "Open", "client_label": "Open", "is_closed": False, "is_aging": True, "requires_deadline": False, "requires_remarks": False, "sort_order": 1},
-    {"name": "In Progress", "client_label": "In Progress", "is_closed": False, "is_aging": True, "requires_deadline": False, "requires_remarks": False, "sort_order": 2},
-    {"name": "Clarification Raised", "client_label": "Needs Clarification", "is_closed": False, "is_aging": False, "requires_deadline": False, "requires_remarks": True, "sort_order": 3},
-    {"name": "Fixing in Progress", "client_label": "In Progress", "is_closed": False, "is_aging": True, "requires_deadline": True, "requires_remarks": False, "sort_order": 4},
-    {"name": "Testing in progress", "client_label": "In Testing", "is_closed": False, "is_aging": True, "requires_deadline": False, "requires_remarks": False, "sort_order": 5},
-    {"name": "Released", "client_label": "Released", "is_closed": True, "is_aging": False, "requires_deadline": False, "requires_remarks": True, "auto_close_hours": 72, "auto_target_status_name": "Closed", "sort_order": 6},
-    {"name": "Closed", "client_label": "Closed", "is_closed": True, "is_aging": False, "requires_deadline": False, "requires_remarks": False, "sort_order": 7},
-    {"name": "Not in Scope", "client_label": "Not in Scope", "is_closed": True, "is_aging": False, "requires_deadline": False, "requires_remarks": True, "sort_order": 8},
-    {"name": "Duplicate", "client_label": "Closed", "is_closed": True, "is_aging": False, "requires_deadline": False, "requires_remarks": True, "sort_order": 9},
+    {"name": "Open", "tone": "warning", "client_label": "Open", "is_closed": False, "is_aging": True, "requires_deadline": False, "requires_remarks": False, "sort_order": 1},
+    {"name": "In Progress", "tone": "info", "client_label": "In Progress", "is_closed": False, "is_aging": True, "requires_deadline": False, "requires_remarks": False, "sort_order": 2},
+    {"name": "Clarification Raised", "tone": "warning", "client_label": "Needs Clarification", "is_closed": False, "is_aging": False, "requires_deadline": False, "requires_remarks": True, "sort_order": 3},
+    {"name": "Fixing in Progress", "tone": "info", "client_label": "In Progress", "is_closed": False, "is_aging": True, "requires_deadline": True, "requires_remarks": False, "sort_order": 4},
+    {"name": "Testing in progress", "tone": "info", "client_label": "In Testing", "is_closed": False, "is_aging": True, "requires_deadline": False, "requires_remarks": False, "sort_order": 5},
+    {"name": "Released", "tone": "success", "client_label": "Released", "is_closed": True, "is_aging": False, "requires_deadline": False, "requires_remarks": True, "auto_close_hours": 72, "auto_target_status_name": "Closed", "sort_order": 6},
+    {"name": "Closed", "tone": "success", "client_label": "Closed", "is_closed": True, "is_aging": False, "requires_deadline": False, "requires_remarks": False, "sort_order": 7},
+    {"name": "Not in Scope", "tone": "neutral", "client_label": "Not in Scope", "is_closed": True, "is_aging": False, "requires_deadline": False, "requires_remarks": True, "sort_order": 8},
+    {"name": "Duplicate", "tone": "neutral", "client_label": "Closed", "is_closed": True, "is_aging": False, "requires_deadline": False, "requires_remarks": True, "sort_order": 9},
 ]
 
 

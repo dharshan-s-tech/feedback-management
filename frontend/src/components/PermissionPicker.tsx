@@ -23,7 +23,7 @@ export const PermissionPicker: React.FC<{ title: string; permissions: Permission
           <div style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-subtle)', marginBottom: '4px' }}>{group}</div>
           <div className="ops-form-grid" style={{ gap: '6px' }}>
             {permissions.filter((p) => p.category === group).map((p) => (
-              <CheckField key={p.key} label={p.description || p.key} checked={value.includes(p.key)} onChange={() => toggle(p.key)} />
+              <CheckField key={p.key} title={`Technical ID: ${p.key}`} label={p.description || p.key} checked={value.includes(p.key)} onChange={() => toggle(p.key)} />
             ))}
           </div>
         </div>

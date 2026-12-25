@@ -68,7 +68,7 @@ erDiagram
 | :--- | :--- | :--- | :--- |
 | `id` | `UUID` | `PK` | Auto-generated UUIDv4 |
 | `name` | `VARCHAR(120)` | `NOT NULL` | Full display name |
-| `username` | `VARCHAR(64)` | `UNIQUE, NULL, INDEX` | Optional User ID for login (`email` or `username` accepted) |
+| `username` | `VARCHAR(64)` | `UNIQUE, NULL, INDEX` | Optional username for login (`email` or `username` accepted) |
 | `email` | `VARCHAR(180)` | `UNIQUE, NOT NULL, INDEX` | Work email login identifier |
 | `initials` | `VARCHAR(8)` | `NOT NULL, default='US'` | Legacy/internal compact initials |
 | `password_hash` | `VARCHAR(255)` | `NOT NULL` | Argon2 password hash |
@@ -115,8 +115,15 @@ erDiagram
 - **`project_modules`**: `id (UUID PK)`, `project_id (FK CASCADE INDEX)`, `name (VARCHAR(120))`, `description`, `visibility` (`all` \| `internal_only`), `default_team_id (FK teams SET NULL)`, `default_assignee_id (FK users SET NULL)`, `sort_order`, `status` (`active` \| `archived`), `created_at`, unique `uq_project_module_name`.
 - **`project_categories`**: `id (UUID PK)`, `project_id (FK CASCADE INDEX)`, `name (VARCHAR(120))`, `description`, `visibility` (`all` \| `internal_only`), `default_severity` (`medium`), `sort_order`, `status`, `created_at`, unique `uq_project_category_name`.
 
+### Columns and tables for news, quick replies and activity
+- **`users.last_active_at`**: last sign-in or renewed session. **`users.updates_seen_at`**: when a client last marked the news as read.
+- **`tickets.sla_alerted_at`**: when the owner and the team lead were told that the ticket is late; cleared when the time limit changes.
+- **`tickets.reopened_by_client`**: set when the client reopens a ticket, cleared when staff change its status.
+- **`tickets.client_updated_at`**: last time staff changed something the client can see.
+- **`quick_replies`**: `id (UUID PK)`, `title (VARCHAR(80) UNIQUE)`, `content`. Reusable texts for client updates.
+
 ### `workflow_statuses`, `email_routing_rules` & `source_mailboxes`
-- **`workflow_statuses`**: `id (UUID PK)`, `project_id (FK projects CASCADE NULL INDEX)` (`NULL` = global template), `name`, `description`, `client_label`, `is_closed`, `is_aging`, `requires_deadline`, `requires_remarks`, `applies_to_feedback`, `auto_close_hours (INT NULL)`, `auto_target_status_name`, `sort_order`, `status`, `created_at`.
+- **`workflow_statuses`**: `id (UUID PK)`, `project_id (FK projects CASCADE NULL INDEX)` (`NULL` = global template), `name`, `description`, `client_label`, `tone` (`info` \| `neutral` \| `warning` \| `danger` \| `success`, the color of the status), `is_closed`, `is_aging`, `requires_deadline`, `requires_remarks`, `applies_to_feedback`, `auto_close_hours (INT NULL)`, `auto_target_status_name`, `sort_order`, `status`, `created_at`.
 - **`email_routing_rules`**: `id (UUID PK)`, `project_id (FK CASCADE INDEX)`, `module_id (FK project_modules CASCADE NULL)`, `leader_user_id (FK users SET NULL NULL)`, `leader_name`, `to_emails (JSONB list)`, `cc_emails (JSONB list)`, `notify_on_new_feedback`, `notify_on_status_change`, `notify_on_assignment`, `is_active`, `updated_at`.
 - **`source_mailboxes`**: `id (UUID PK)`, `project_id (FK SET NULL NULL)`, `provider` (`imap` \| `gmail_oauth` \| `ms_graph` \| `webhook`), `mailbox_address (UNIQUE)`, `polling_interval_seconds`, `is_active`, `last_sync_at`, `last_sync_status`.
 
@@ -158,7 +165,7 @@ erDiagram
 ### Supporting Ticket Tables
 - **`ticket_comments`**: `id (UUID PK)`, `ticket_id (FK CASCADE INDEX)`, `author_id (FK users SET NULL)`, `author_name`, `author_role_label`, `visibility` (`client_public | bs_internal | dev_internal`), `content`, `is_clarification_request`, `created_at`.
 - **`meeting_notes`** & **`meeting_note_tickets`**: `meeting_notes` (`id`, `project_id`, `title`, `meeting_date`, `attendees JSONB`, `summary`, `action_items JSONB`, `created_by_id`, `created_at`) linked many-to-many with `tickets` via `meeting_note_tickets (meeting_note_id, ticket_id)`.
-- **`attachments`**: `id (UUID PK)`, `ticket_id (FK CASCADE INDEX)`, `uploaded_by_id (FK SET NULL)`, `file_name`, `mime_type`, `size_bytes`, `storage_key`, `scan_verdict` (`pending | clean | infected | unavailable | rejected_mime`), `is_resolution_proof`, `created_at`.
+- **`attachments`**: `id (UUID PK)`, `ticket_id (FK CASCADE INDEX)`, `uploaded_by_id (FK SET NULL)`, `file_name`, `mime_type`, `size_bytes`, `storage_key`, `scan_verdict` (`pending | clean | not_scanned | infected | unavailable | rejected_mime`), `is_resolution_proof`, `created_at`.
 - **`email_delivery_logs`**: `id`, `project_id`, `ticket_id`, `direction`, `event_type`, `message_id (INDEX)`, `to_emails (JSONB)`, `cc_emails (JSONB)`, `subject`, `body_text`, `status`, `error_message`, `attempts`, `created_at`.
 - **`audit_logs`**: `id`, `project_id`, `ticket_id`, `ticket_serial_no (INDEX)`, `actor_id`, `actor_name`, `actor_role`, `action (INDEX)`, `module_name`, `entity_type`, `entity_id`, `what_changed`, `details_json (JSONB)`, `chain_hash (VARCHAR(64))`, `created_at (INDEX)`.
 
@@ -194,7 +201,7 @@ The `migrate` service runs `alembic upgrade head` before the application starts:
 | Revision ID | File | Parent | Schema / Data Changes |
 | :--- | :--- | :--- | :--- |
 | **`16f3f2f04733`** | `16f3f2f04733_initial_dynamic_platform.py` | — | Creates all 21 initial Opsdesk v3.0 tables (`roles`, `permissions`, `role_permissions`, `users`, `teams`, `team_memberships`, `projects`, `project_teams`, `project_memberships`, `project_modules`, `project_categories`, `workflow_statuses`, `tickets`, `ticket_comments`, `meeting_notes`, `meeting_note_tickets`, `attachments`, `email_routing_rules`, `source_mailboxes`, `email_delivery_logs`, `audit_logs`). |
-| **`a8d3c9f12b40`** | `a8d3c9f12b40_add_user_username.py` | `16f3f2f04733` | Adds unique indexed `users.username` (`VARCHAR(64)`) to support dual **Work Email or User ID** authentication and backfills existing users cleanly. |
+| **`a8d3c9f12b40`** | `a8d3c9f12b40_add_user_username.py` | `16f3f2f04733` | Adds unique indexed `users.username` (`VARCHAR(64)`) to support dual **Work Email or Username** authentication and backfills existing users cleanly. |
 | **`c3f9e1a48b21`** | `c3f9e1a48b21_add_project_slug.py` | `a8d3c9f12b40` | Adds unique indexed `projects.slug` (`VARCHAR(160)`) generated from `projects.name` (e.g., `CAG_v2` -> `cag_v2`), enabling readable `/projects/:projectSlug` URLs while preserving UUID backwards compatibility. |
 | **`d7a4c2e91f05`** | `d7a4c2e91f05_add_ticket_sla_fields.py` | `c3f9e1a48b21` | Adds `tickets.sla_minutes` (`INT NULL`), indexed `tickets.sla_due_at` (`TIMESTAMPTZ NULL`), and `tickets.sla_breached_at` (`TIMESTAMPTZ NULL`) to support per-ticket SLA countdowns, live `BREACHED` alerts, and historical breach retention on close. Per-project severity SLA timers are stored inside `projects.custom_settings["sla_minutes"]` (`JSONB`). |
 | **`e4b8c1f29a10`** | `e4b8c1f29a10_add_project_flags.py` | `d7a4c2e91f05` | Adds `projects.project_flag` (`Identity(start=1)`, unique integer `1, 2...`), `users.project_flags` (`JSONB`), and `teams.project_flags` (`JSONB`), backfilling all existing rows and keeping `users`/`teams` flags automatically synchronized in PostgreSQL via `services/project_flag_service.py` whenever project or team memberships change. |
@@ -204,3 +211,8 @@ The `migrate` service runs `alembic upgrade head` before the application starts:
 | **`f7b3c5d9e024`** | `f7b3c5d9e024_merge_slug_and_extra_permissions.py` | `e6a2b4c8d013`, `c3f9e1a48b21` | Joins both branches and moves personal permissions from `users.preferences` to `users.granted_permissions`. |
 | **`a9c4e6f8b035`** | `a9c4e6f8b035_merge_ticket_sla.py` | `f7b3c5d9e024`, `d7a4c2e91f05` | Joins both branches, no schema change. |
 | **`b5d7f9a1c246`** | `b5d7f9a1c246_merge_project_flags.py` | `a9c4e6f8b035`, `e4b8c1f29a10` | Joins both branches, no schema change. |
+| **`c6e8a0b2d357`** | `c6e8a0b2d357_status_tone.py` | `b5d7f9a1c246` | Color of ticket statuses. |
+| **`d8f0b2c4e679`** | `d8f0b2c4e679_client_updates_quick_replies.py` | `c6e8a0b2d357` | News for clients, quick replies and last activity. |
+| **`e9a1c3d5f780`** | `e9a1c3d5f780_log_indexes.py` | `d8f0b2c4e679` | Indexes on `tickets.raised_by_id` and `email_delivery_logs.created_at`. |
+| **`f0b2d4e6a891`** | `f0b2d4e6a891_reopened_by_client.py` | `e9a1c3d5f780` | Column `tickets.reopened_by_client`. |
+| **`a1c3e5f7b902`** | `a1c3e5f7b902_late_ticket_alerts.py` | `f0b2d4e6a891` | Column `tickets.sla_alerted_at`. Tickets that are already late count as announced. |

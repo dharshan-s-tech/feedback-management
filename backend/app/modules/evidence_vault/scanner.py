@@ -13,6 +13,14 @@ class ScanVerdict(str, Enum):
     INFECTED = "infected"
     UNAVAILABLE = "unavailable"
     REJECTED_MIME = "rejected_mime"
+    NOT_SCANNED = "not_scanned"  # accepted without a scan, because CLAMAV_POLICY is "optional"
+
+
+DOWNLOADABLE = frozenset({ScanVerdict.CLEAN.value, ScanVerdict.NOT_SCANNED.value})
+
+
+class ScannerDown(Exception):
+    """clamd does not accept connections, so no other file can be scanned either."""
 
 @dataclass
 class ScanResult:
@@ -20,6 +28,23 @@ class ScanResult:
     virus_name: Optional[str] = None
     reason: Optional[str] = None
     detected_mime: Optional[str] = None
+    scanner_down: bool = False
+
+PROGRAM_REFUSED = "Programs and scripts are not allowed"
+TYPE_NAMES = {
+    "image/png": "PNG",
+    "image/jpeg": "JPG",
+    "image/webp": "WebP",
+    "application/pdf": "PDF",
+    "video/mp4": "MP4",
+    "video/webm": "WebM",
+    "text/plain": "text files",
+}
+
+
+def _allowed_types_text() -> str:
+    return "Allowed types: " + ", ".join(TYPE_NAMES.get(mime, mime) for mime in settings.ALLOWED_UPLOAD_MIME_TYPES)
+
 
 def sniff_mime_type(data: bytes, declared_name: str = "") -> Tuple[bool, str, Optional[str]]:
     """
@@ -27,24 +52,23 @@ def sniff_mime_type(data: bytes, declared_name: str = "") -> Tuple[bool, str, Op
     Returns (is_allowed, detected_mime, reject_reason).
     """
     if not data:
-        return False, "application/octet-stream", "Empty payload"
+        return False, "application/octet-stream", "The file is empty"
 
     # Check for executable and shell script signatures (Deny list)
     if data.startswith(b"MZ"):
-        return False, "application/x-dosexec", "Executable Windows PE binary rejected"
+        return False, "application/x-dosexec", PROGRAM_REFUSED
     if data.startswith(b"\x7fELF"):
-        return False, "application/x-elf", "Linux ELF executable rejected"
+        return False, "application/x-elf", PROGRAM_REFUSED
     if data.startswith(b"\xca\xfe\xba\xbe") or data.startswith(b"\xfe\xed\xfa\xce"):
-        return False, "application/x-mach-binary", "Mach-O executable binary rejected"
+        return False, "application/x-mach-binary", PROGRAM_REFUSED
     if data.startswith(b"#!"):
-        return False, "text/x-shellscript", "Executable shell script rejected"
+        return False, "text/x-shellscript", PROGRAM_REFUSED
 
     detected = _detect_mime(data)
     if detected is None:
-        ext = declared_name.rsplit(".", 1)[-1].lower() if "." in declared_name else "none"
-        return False, "application/octet-stream", f"Unrecognized or disallowed file signature (extension: .{ext})"
+        return False, "application/octet-stream", _allowed_types_text()
     if detected not in settings.ALLOWED_UPLOAD_MIME_TYPES:
-        return False, detected, f"File type {detected} is not allowed"
+        return False, detected, _allowed_types_text()
     return True, detected, None
 
 
@@ -92,20 +116,11 @@ class ClamAVScanner:
         if not is_allowed:
             return ScanResult(
                 verdict=ScanVerdict.REJECTED_MIME,
-                reason=f"Content Validation Failed: {reject_reason}",
+                reason=reject_reason,
                 detected_mime=detected_mime
             )
 
-        # 2. EICAR test string simulation check
-        if b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*" in data:
-            return ScanResult(
-                verdict=ScanVerdict.INFECTED,
-                virus_name="Eicar-Test-Signature",
-                reason="Malicious signature found",
-                detected_mime=detected_mime
-            )
-
-        # 3. Stream to ClamAV daemon
+        # 2. Stream to ClamAV daemon
         try:
             resp_str = await asyncio.wait_for(self._instream(data), timeout=settings.CLAMAV_TIMEOUT_SECONDS)
         except Exception as exc:
@@ -115,15 +130,26 @@ class ClamAVScanner:
                     verdict=ScanVerdict.UNAVAILABLE,
                     reason="Antivirus scanner unreachable. File quarantined until it can be scanned.",
                     detected_mime=detected_mime,
+                    scanner_down=isinstance(exc, ScannerDown),
                 )
             logger.warning("ClamAV unreachable, accepting upload unscanned (CLAMAV_POLICY=optional): %r", exc)
-            return ScanResult(verdict=ScanVerdict.CLEAN, reason="Scanner optional", detected_mime=detected_mime)
+            return ScanResult(
+                verdict=ScanVerdict.NOT_SCANNED,
+                reason="Scanner optional",
+                detected_mime=detected_mime,
+                scanner_down=isinstance(exc, ScannerDown),
+            )
 
         # Replies are "stream: OK", "stream: <signature> FOUND" or "<message> ERROR". Compare the
         # ending, because a signature name may itself contain "OK".
         if resp_str.endswith("FOUND"):
             virus = resp_str.removesuffix("FOUND").removeprefix("stream:").strip()
-            return ScanResult(verdict=ScanVerdict.INFECTED, virus_name=virus, detected_mime=detected_mime)
+            return ScanResult(
+                verdict=ScanVerdict.INFECTED,
+                virus_name=virus,
+                reason=f"The virus scanner found a virus ({virus})",
+                detected_mime=detected_mime,
+            )
         if resp_str == "stream: OK":
             return ScanResult(verdict=ScanVerdict.CLEAN, detected_mime=detected_mime)
         logger.error("Unexpected ClamAV response: %s", resp_str)
@@ -134,7 +160,10 @@ class ClamAVScanner:
         )
 
     async def _instream(self, data: bytes) -> str:
-        reader, writer = await asyncio.wait_for(asyncio.open_connection(self.host, self.port), timeout=3.0)
+        try:
+            reader, writer = await asyncio.wait_for(asyncio.open_connection(self.host, self.port), timeout=3.0)
+        except (OSError, asyncio.TimeoutError) as exc:
+            raise ScannerDown(repr(exc)) from exc
         try:
             writer.write(b"zINSTREAM\0")
             view = memoryview(data)

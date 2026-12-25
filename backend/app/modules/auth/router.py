@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.deps import get_current_user, get_effective_role_and_permissions, get_session_user, validate_assignee
-from app.core.options import AVAILABILITIES, SIGNUP_TYPES, as_list, one_of
+from app.core.options import AVAILABILITIES, SIGNUP_TYPES, as_list, field_names, one_of
 from app.core.rate_limit import clear_limit, enforce_limit, rate_limit
 from app.core.security import (
     PASSWORD_MIN_DISTINCT,
@@ -26,6 +26,7 @@ from app.core.security import (
     revoke_token_jti,
     verify_password_async,
 )
+from app.core.sanitizer import Trimmed
 from app.db.session import get_db
 from app.models import Role, Team, TeamMembership, User
 from app.services import two_factor
@@ -51,7 +52,7 @@ def _clean_username(raw: str) -> str:
     if not USERNAME_RE.match(val):
         raise HTTPException(
             status_code=400,
-            detail="User ID must be 3–64 characters using lowercase letters, numbers, dots, underscores, or hyphens",
+            detail="Username must be 3–64 characters using lowercase letters, numbers, dots, underscores, or hyphens",
         )
     return val
 
@@ -61,7 +62,7 @@ async def _generate_unique_username(db: AsyncSession, email: str, preferred: Opt
         candidate = _clean_username(preferred)
         dup = (await db.execute(select(User.id).where(func.lower(User.username) == candidate))).scalar_one_or_none()
         if dup:
-            raise HTTPException(status_code=400, detail=f"User ID '{candidate}' is already taken")
+            raise HTTPException(status_code=400, detail=f"Username '{candidate}' is already taken")
         return candidate
 
     base = re.sub(r"[^a-z0-9._-]", "", email.split("@")[0].lower()).lstrip("._-")
@@ -90,8 +91,8 @@ class TwoFactorLoginRequest(BaseModel):
 
 
 class InitialSetupRequest(BaseModel):
-    name: str = Field(..., min_length=2, max_length=120)
-    username: Optional[str] = Field(None, min_length=3, max_length=64)
+    name: Trimmed = Field(..., min_length=2, max_length=120)
+    username: Optional[Trimmed] = Field(None, min_length=3, max_length=64)
     email: EmailStr
     password: NewPassword
     setup_token: Optional[str] = Field(None, max_length=256)
@@ -107,8 +108,8 @@ class ResetPasswordRequest(BaseModel):
 
 
 class RegisterRequest(BaseModel):
-    name: str = Field(..., min_length=2, max_length=120)
-    username: Optional[str] = Field(None, min_length=3, max_length=64)
+    name: Trimmed = Field(..., min_length=2, max_length=120)
+    username: Optional[Trimmed] = Field(None, min_length=3, max_length=64)
     email: EmailStr
     password: NewPassword
     account_type: str = Field("client", pattern=one_of(SIGNUP_TYPES))
@@ -133,12 +134,12 @@ class PreferencesUpdate(BaseModel):
 
 
 class ProfileUpdate(BaseModel):
-    name: Optional[str] = Field(None, min_length=2, max_length=120)
-    username: Optional[str] = Field(None, min_length=3, max_length=64)
+    name: Optional[Trimmed] = Field(None, min_length=2, max_length=120)
+    username: Optional[Trimmed] = Field(None, min_length=3, max_length=64)
     email: Optional[EmailStr] = None
     current_password: Optional[str] = Field(None, max_length=128)  # required to change the email
-    initials: Optional[str] = Field(None, min_length=1, max_length=4)
-    shift: Optional[str] = Field(None, min_length=1, max_length=80)
+    initials: Optional[Trimmed] = Field(None, min_length=1, max_length=4)
+    shift: Optional[Trimmed] = Field(None, min_length=1, max_length=80)
     availability: Optional[str] = Field(None, pattern=one_of(AVAILABILITIES))
     backup_assignee_id: Optional[str] = None
     job_title: Optional[str] = Field(None, max_length=120)
@@ -276,6 +277,7 @@ async def create_first_super_admin(
         role_id=sa_role.id,
         seniority="lead",
         shift="Standard",
+        last_active_at=datetime.datetime.now(datetime.timezone.utc),
         preferences={"theme": "light"},
     )
     db.add(user)
@@ -524,7 +526,7 @@ async def register_user(
 async def login(payload: LoginRequest, response: Response, db: AsyncSession = Depends(get_db)):
     raw_id = (payload.identifier or payload.email or "").strip().lower()
     if not raw_id:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="User ID or email is required")
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Username or email is required")
     user = (
         await db.execute(select(User).where(or_(User.email == raw_id, func.lower(User.username) == raw_id)))
     ).scalar_one_or_none()
@@ -537,7 +539,7 @@ async def login(payload: LoginRequest, response: Response, db: AsyncSession = De
         settings.LOGIN_LOCKOUT_WINDOW_SECONDS,
     )
     if not await verify_password_async(payload.password, user.password_hash if user else None) or not user:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid User ID, email, or password")
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid username, email, or password")
     if not user.email_verified:
         # The password was right, so this is the account's creator: replace a lost or expired link
         try:
@@ -554,7 +556,9 @@ async def login(payload: LoginRequest, response: Response, db: AsyncSession = De
     if not user.is_active:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Account is pending Admin/Super Admin approval",
+            detail="Your account is waiting for approval by an administrator"
+            if user.pending_approval
+            else "Your account is deactivated. Please contact your administrator",
         )
     if user.totp_enabled:
         # Right password, but no session yet: the token only opens /login/2fa
@@ -568,8 +572,15 @@ async def login(payload: LoginRequest, response: Response, db: AsyncSession = De
     return await _complete_login(db, response, user)
 
 
+async def _record_activity(db: AsyncSession, user: User) -> None:
+    user.last_active_at = datetime.datetime.now(datetime.timezone.utc)
+    await db.commit()
+    await db.refresh(user)
+
+
 async def _complete_login(db: AsyncSession, response: Response, user: User) -> Dict[str, Any]:
     await clear_limit("login_account", str(user.id))
+    await _record_activity(db, user)
     access_tok = start_session(response, user)
     _, perms = await get_effective_role_and_permissions(db, user)
     teams = await _load_user_teams(db, user.id)
@@ -652,6 +663,7 @@ async def refresh_session(
         await db.commit()
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Refresh session revoked")
 
+    await _record_activity(db, user)
     return {"status": "success", "access_token": start_session(response, user)}
 
 
@@ -783,7 +795,7 @@ async def update_my_profile(
                 )
             ).scalar_one_or_none()
             if dup_u:
-                raise HTTPException(status_code=400, detail=f"User ID '{clean_uname}' is already taken")
+                raise HTTPException(status_code=400, detail=f"Username '{clean_uname}' is already taken")
             user.username = clean_uname
             changed_fields.append("username")
 
@@ -827,13 +839,13 @@ async def update_my_profile(
 
     if payload.availability is not None and payload.availability != user.availability:
         user.availability = payload.availability
-        changed_fields.append(f"availability={payload.availability}")
+        changed_fields.append(f"availability: {AVAILABILITIES[payload.availability]}")
 
     if payload.backup_assignee_id is not None:
         if payload.backup_assignee_id == "":
             if user.backup_assignee_id is not None:
                 user.backup_assignee_id = None
-                changed_fields.append("backup_assignee=none")
+                changed_fields.append("no backup person")
         else:
             try:
                 backup_uuid = uuid.UUID(payload.backup_assignee_id)
@@ -875,7 +887,7 @@ async def update_my_profile(
             action="user.profile_updated",
             entity_type="user",
             entity_id=str(user.id),
-            what_changed=f"Updated own profile ({', '.join(changed_fields)})",
+            what_changed=f"Updated own profile ({field_names(changed_fields)})",
         )
 
     await db.commit()

@@ -268,6 +268,14 @@ code, .font-mono {
   border-color: var(--border-focus);
 }
 
+/* Long names without spaces stay inside their card */
+.ops-card {
+  overflow-wrap: break-word;
+}
+h1, h2, h3, nav {
+  overflow-wrap: anywhere;
+}
+
 .badge {
   display: inline-flex;
   align-items: center;
@@ -587,6 +595,21 @@ code, .font-mono {
   display: none;
 }
 
+/* Still reachable with the keyboard, unlike display: none */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  overflow: hidden;
+}
+
+label:focus-within:has(> .visually-hidden),
+.ops-table tr.clickable:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+
 /* Phones and small tablets: the sidebar slides in over the page and columns stack */
 @media (max-width: 860px) {
   .bulk-bar { left: 20px; }
@@ -619,12 +642,23 @@ code, .font-mono {
     padding: 0 14px;
   }
 
+  /* The menu shows the role as well */
+  .portal-name {
+    display: none;
+  }
+
   .page-canvas {
     padding: 16px 14px 40px;
   }
 
   .modal-overlay {
     padding: 8px;
+  }
+
+  /* One long page instead of a small scrolling part under a tall header */
+  .ticket-drawer {
+    display: block;
+    overflow-y: auto;
   }
 
   /* Column layouts are set inline, so only !important can override them. Tile rows keep their columns. */

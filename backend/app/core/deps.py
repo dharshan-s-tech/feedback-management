@@ -4,18 +4,22 @@ from typing import Iterable, Optional, Set
 
 import jwt
 from fastapi import Cookie, Depends, Header, HTTPException, status
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select
+from sqlalchemy.dialects.postgresql import array
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.options import SPACE_TYPES
+from app.core.permissions import describe, describe_all
 from app.core.rate_limit import Limit, enforce_limit
 from app.core.security import decode_token, is_token_revoked
 from app.db.session import get_db
 from app.models import (
+    Permission,
     Project,
     ProjectMembership,
     ProjectTeam,
     Role,
+    RolePermission,
     Team,
     TeamMembership,
     Ticket,
@@ -147,11 +151,25 @@ async def get_effective_role_and_permissions(
 
 def open_spaces(user: User, role: Role, perms: Set[str]) -> Set[str]:
     """Spaces whose projects the user sees without being assigned. Clients always need an assignment."""
-    if role.dashboard_archetype == "client":
+    return _open_spaces(user.role.slug, role.dashboard_archetype, perms)
+
+
+def _open_spaces(slug: str, archetype: str, perms: Set[str]) -> Set[str]:
+    if archetype == "client":
         return set()
-    if user.role.slug == "super_admin" or "project:view_all" in perms:
+    if slug == "super_admin" or "project:view_all" in perms:
         return set(SPACE_TYPES)
     return {space for space in SPACE_TYPES if f"project:view_{space}" in perms}
+
+
+def project_access_label(role: Role) -> str:
+    """Says in words which projects people with this role see. Follows the same rule as the access check."""
+    spaces = _open_spaces(role.slug, role.dashboard_archetype, {p.key for p in role.permissions})
+    if spaces == set(SPACE_TYPES):
+        return "All projects"
+    if spaces:
+        return f"All {', '.join(SPACE_TYPES[s] for s in SPACE_TYPES if s in spaces)} projects"
+    return "Assigned projects only"
 
 
 def require_permission(perm_key: str):
@@ -165,7 +183,7 @@ def require_permission(perm_key: str):
         if perm_key not in perms and user.role.slug != "super_admin":
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Missing required permission: {perm_key}",
+                detail=f"You do not have permission for this: {describe(perm_key)}",
             )
         return user
 
@@ -185,7 +203,7 @@ async def check_project_permission(
     if role.dashboard_archetype == "client" and project.space_type != "external":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Clients cannot access internal space projects",
+            detail="Clients cannot open internal projects",
         )
 
     if project.space_type not in open_spaces(user, role, perms):
@@ -220,7 +238,7 @@ async def check_project_permission(
     if perm_key and perm_key not in perms and user.role.slug != "super_admin":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Missing required project permission: {perm_key}",
+            detail=f"You do not have permission for this in this project: {describe(perm_key)}",
         )
 
     return role, perms
@@ -276,7 +294,7 @@ def assert_hierarchy_authority(actor: User, target_role_rank: int, target_user: 
     if rank <= target_role_rank:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Insufficient hierarchy rank to manage or assign this user",
+            detail="Your access level is not high enough to manage or assign this person",
         )
 
 
@@ -289,7 +307,7 @@ async def assert_can_grant(db: AsyncSession, actor: User, permission_keys: Itera
     if missing:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"You cannot grant permissions you do not hold: {', '.join(missing)}",
+            detail=f"You cannot give permissions you do not have yourself: {describe_all(missing)}",
         )
 
 
@@ -301,7 +319,7 @@ def assert_any_permission(user: User, perms: Set[str], *keys: str) -> None:
     if not has_any(user, perms, *keys):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Missing required permission: {' or '.join(keys)}",
+            detail=f"You do not have permission for this: {describe_all(keys)}",
         )
 
 
@@ -324,15 +342,47 @@ async def load_ticket_for_user(
     ticket, project = row
     role, perms = await check_project_permission(db, user, project, perm_key)
     if role.dashboard_archetype == "client" and not ticket.is_client_visible:
-        raise HTTPException(status_code=403, detail="Ticket is internal-only")
+        raise HTTPException(status_code=403, detail="This ticket is for staff only")
     return ticket, project, role, perms
 
 
-async def validate_assignee(db: AsyncSession, user_id: uuid.UUID) -> User:
-    """Ticket owners must be active staff accounts."""
+def staff_with_access(project: Project):
+    """Condition on User for active staff who can open the project. The same rule as check_project_permission."""
+    keys = ["project:view_all", f"project:view_{project.space_type}"]
+    staff_roles = select(Role.id).where(Role.dashboard_archetype != "client")
+    open_roles = (
+        select(Role.id)
+        .outerjoin(RolePermission, RolePermission.role_id == Role.id)
+        .outerjoin(Permission, Permission.id == RolePermission.permission_id)
+        .where(or_(Role.slug == "super_admin", and_(Role.is_active.is_(True), Permission.key.in_(keys))))
+    )
+    members = select(ProjectMembership.user_id).where(ProjectMembership.project_id == project.id)
+    team_members = (
+        select(TeamMembership.user_id)
+        .join(ProjectTeam, ProjectTeam.team_id == TeamMembership.team_id)
+        .where(ProjectTeam.project_id == project.id)
+    )
+    return and_(
+        User.is_active.is_(True),
+        User.role_id.in_(staff_roles),
+        or_(
+            User.role_id.in_(open_roles),
+            User.granted_permissions.has_any(array(keys)),
+            User.id.in_(members),
+            User.id.in_(team_members),
+        ),
+    )
+
+
+async def validate_assignee(db: AsyncSession, user_id: uuid.UUID, project: Optional[Project] = None) -> User:
+    """Ticket owners must be active staff accounts that can open the project."""
     owner = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
     if not owner or not owner.is_active or owner.role.dashboard_archetype == "client":
         raise HTTPException(status_code=400, detail="Assignee must be an active staff user")
+    if project and not (
+        await db.execute(select(User.id).where(User.id == user_id, staff_with_access(project)))
+    ).scalar_one_or_none():
+        raise HTTPException(status_code=400, detail=f"{owner.name} cannot open {project.name}. Add them to the project first")
     return owner
 
 

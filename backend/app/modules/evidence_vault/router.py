@@ -13,10 +13,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.deps import assert_any_permission, get_current_user, load_ticket_for_user, user_rate_limit
+from app.core.options import SCAN_VERDICTS
 from app.core.sanitizer import single_line
 from app.db.session import get_db
 from app.models import Attachment, Ticket, User
-from app.modules.evidence_vault.scanner import ClamAVScanner, ScanVerdict
+from app.modules.evidence_vault.scanner import DOWNLOADABLE, ClamAVScanner, ScanVerdict
 from app.services.audit_service import record_audit
 
 router = APIRouter(prefix="/evidence", tags=["Evidence Vault & ClamAV"])
@@ -28,7 +29,7 @@ def vault_path(storage_key: str) -> str:
     root = os.path.realpath(settings.VAULT_STORAGE_DIR)
     path = os.path.realpath(os.path.join(root, storage_key))
     if os.path.commonpath([root, path]) != root:
-        raise HTTPException(status_code=404, detail="File missing from vault")
+        raise HTTPException(status_code=404, detail="This file is no longer available")
     return path
 
 
@@ -70,13 +71,14 @@ async def upload_ticket_evidence(
     if len(content) > limit:
         raise HTTPException(status_code=413, detail=f"File exceeds the {limit / 1024 / 1024:g} MB limit")
 
+    await db.commit()  # gives the connection back: a scan can take a while
     scanner = ClamAVScanner()
     scan_res = await scanner.scan_bytes(content, file.filename or "")
 
     if scan_res.verdict in (ScanVerdict.INFECTED, ScanVerdict.REJECTED_MIME):
         raise HTTPException(
             status_code=422,
-            detail=f"Attachment rejected ({scan_res.verdict.value}): {scan_res.reason or scan_res.virus_name}",
+            detail=f"This file was not accepted: {scan_res.reason or scan_res.virus_name}",
         )
 
     att_id = uuid.uuid4()
@@ -108,7 +110,7 @@ async def upload_ticket_evidence(
         project_id=proj.id,
         ticket_id=ticket.id,
         ticket_serial_no=ticket.serial_no,
-        what_changed=f"Uploaded evidence '{safe_name}' (verdict={att.scan_verdict})",
+        what_changed=f"Uploaded evidence '{safe_name}' ({SCAN_VERDICTS.get(att.scan_verdict, att.scan_verdict)})",
     )
     try:
         await db.commit()
@@ -138,8 +140,8 @@ async def get_presigned_download_url(
         raise HTTPException(status_code=404, detail="Attachment not found")
     await load_ticket_for_user(db, user, att.ticket_id)
 
-    if att.scan_verdict != "clean":
-        raise HTTPException(status_code=403, detail=f"Download blocked under quarantine policy (verdict={att.scan_verdict})")
+    if att.scan_verdict not in DOWNLOADABLE:
+        raise HTTPException(status_code=403, detail=f"This file cannot be downloaded: {SCAN_VERDICTS.get(att.scan_verdict, att.scan_verdict)}")
 
     ttl = settings.PRESIGNED_URL_TTL_SECONDS
     expires = int(time.time()) + ttl
@@ -171,10 +173,10 @@ async def download_presigned_file(
             .where(Attachment.id == attachment_id, Ticket.is_deleted.is_(False))
         )
     ).scalar_one_or_none()
-    if not att or att.scan_verdict != "clean":
+    if not att or att.scan_verdict not in DOWNLOADABLE:
         raise HTTPException(status_code=404, detail="Attachment unavailable")
 
     path = vault_path(att.storage_key)
     if not await asyncio.to_thread(os.path.exists, path):
-        raise HTTPException(status_code=404, detail="File missing from vault")
+        raise HTTPException(status_code=404, detail="This file is no longer available")
     return FileResponse(path, media_type=att.mime_type, filename=att.file_name, headers={"Cache-Control": "private, no-store"})

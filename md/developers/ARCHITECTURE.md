@@ -114,10 +114,10 @@ Located under `frontend/src/`:
 | `/projects/:projectSlug` | `ProjectDetailPage.tsx` | Members of the project; tabs by permission | One project: Tickets, Project Health, Modules & Categories, People & Teams, Email Alerts |
 | `/support` | `BusinessSupportHubPage.tsx` | `admin`, `business_support` | Cross-project portfolio metrics, workload cards & project health overview |
 | `/dev` | `DeveloperWorkspacePage` (`RoleHomePages.tsx`) | `developer` | Assigned Internal & External projects + personal assigned ticket queue |
-| `/client` | `ClientPortalPage` (`RoleHomePages.tsx`) | `client` | Assigned External projects only + Raise Feedback CTA |
+| `/client` | `ClientPortalPage` (`RoleHomePages.tsx`) | `client` | Assigned External projects only + Send Feedback CTA |
 | `/feedback` | `FeedbackWorkspacePage.tsx` | All Authenticated | Filterable ticket grid, bulk triage, survey charts, meeting notes & Excel export |
 | `/people` | `PeopleAndTeamsPage.tsx` | `admin` | Staff approval queue, User hierarchy table & Team roster management |
-| `/settings` | `SettingsAndLogsPage.tsx` | `admin`, `business_support` | Workflow Statuses, Dynamic Roles & Permissions, Source Mailboxes, Audit & Email Logs |
+| `/settings` | `SettingsAndLogsPage.tsx` | `admin`, `business_support` | Workflow Statuses, Dynamic Roles & Permissions, Connected Email Inboxes, Activity & Email Log |
 | `/profile` | `ProfilePage.tsx` | All Authenticated | Availability selector, editable profile & shift info, password change, team/project summary |
 
 ### Visual Theme System (`index.css`)

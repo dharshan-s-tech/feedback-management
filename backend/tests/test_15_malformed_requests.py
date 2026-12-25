@@ -3,8 +3,10 @@ import uuid
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy.exc import OperationalError
 
 from app.core.config import settings
+from app.main import handle_database_error
 from tests.conftest import login_as
 
 ADMIN = "superadmin@opsdesk-test.com"
@@ -46,3 +48,10 @@ async def test_export_limit_counts_per_account(client: AsyncClient, monkeypatch)
     assert (await client.get("/tickets/export.xlsx")).status_code == 200
     client.cookies.clear()
     assert (await client.get("/tickets/export.xlsx")).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_other_database_errors_are_not_blamed_on_the_caller():
+    lost = OperationalError("SELECT 1", {}, Exception("connection lost"))
+    with pytest.raises(OperationalError):
+        await handle_database_error(None, lost)

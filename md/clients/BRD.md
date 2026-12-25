@@ -34,7 +34,7 @@ Organizations managing simultaneous **external client deliveries** and **interna
 ## 4. Project Scope
 
 ### In Scope (Implemented in v3.0)
-- Clean-slate bootstrap (initial Super Admin creation), Email or User ID login, and public Client/Staff self-registration with approval workflow for staff.
+- Clean-slate bootstrap (initial Super Admin creation), Email or Username login, and public Client/Staff self-registration with approval workflow for staff.
 - Internal and External spaces with multi-team, hierarchical per-user project assignments, and dynamic role/user space visibility grants.
 - Project-exclusive modules, categories, default severity mappings, and visibility controls (`all` vs `internal_only`).
 - Dynamic custom roles (`31` permission keys), per-user direct permission grants, reporting hierarchy (`reports_to`), shifts, backup assignees, and self-service profile management.

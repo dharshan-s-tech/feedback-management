@@ -78,8 +78,10 @@ async def test_manual_ticket_workflow_flags_translation_visibility_and_exports(c
     )
     asc_rows = (await client.get("/tickets?sort_by=serial_no&sort_dir=asc")).json()["data"]
     desc_rows = (await client.get("/tickets?sort_by=serial_no&sort_dir=desc")).json()["data"]
-    assert [r["serial_no"] for r in asc_rows] == sorted(r["serial_no"] for r in asc_rows)
-    assert [r["serial_no"] for r in desc_rows] == sorted((r["serial_no"] for r in desc_rows), reverse=True)
+    # Clients may sort by it, but do not see the number itself
+    for rows, latest_first in ((asc_rows, False), (desc_rows, True)):
+        dates = [r["created_at"] for r in rows]
+        assert len(rows) > 1 and dates == sorted(dates, reverse=latest_first)
     sev_rows = (await client.get("/tickets?sort_by=severity&sort_dir=asc")).json()["data"]
     assert sev_rows[0]["severity"] == "low"
 

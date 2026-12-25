@@ -1,6 +1,8 @@
-import React, { useId } from 'react';
+import React, { useId, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
-import { useDialog } from '../lib/useDialog';
+import { useGuardedClose } from '../lib/confirm';
+import { closeOnBackdrop, useDialog } from '../lib/useDialog';
 import { FormError } from './Feedback';
 
 export const Modal: React.FC<{ title: string; onClose: () => void; maxWidth?: string; children: React.ReactNode }> = ({
@@ -11,8 +13,9 @@ export const Modal: React.FC<{ title: string; onClose: () => void; maxWidth?: st
 }) => {
   const modalRef = useDialog(onClose);
   const titleId = useId();
-  return (
-    <div className="modal-overlay" onClick={onClose}>
+  // Outside the page: an animated parent would otherwise limit the overlay to its own area
+  return createPortal(
+    <div className="modal-overlay" onMouseDown={closeOnBackdrop(onClose)}>
       <div
         ref={modalRef}
         role="dialog"
@@ -20,7 +23,6 @@ export const Modal: React.FC<{ title: string; onClose: () => void; maxWidth?: st
         aria-modal="true"
         aria-labelledby={titleId}
         className="modal-content"
-        onClick={(e) => e.stopPropagation()}
         style={{ maxWidth, padding: '24px', overflowY: 'auto' }}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
@@ -31,7 +33,8 @@ export const Modal: React.FC<{ title: string; onClose: () => void; maxWidth?: st
         </div>
         {children}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };
 
@@ -46,9 +49,16 @@ export const FormModal: React.FC<{
   readOnly?: boolean;
   maxWidth?: string;
   children: React.ReactNode;
-}> = ({ title, onClose, onSubmit, submitting, error, submitLabel, readOnly, maxWidth, children }) => (
-  <Modal title={title} onClose={onClose} maxWidth={maxWidth}>
+}> = ({ title, onClose, onSubmit, submitting, error, submitLabel, readOnly, maxWidth, children }) => {
+  const typed = useRef(false);
+  const guardedClose = useGuardedClose(onClose);
+  const close = () => void guardedClose(typed.current);
+  return (
+  <Modal title={title} onClose={close} maxWidth={maxWidth}>
     <form
+      onChange={() => {
+        typed.current = true;
+      }}
       onSubmit={(e) => {
         e.preventDefault();
         onSubmit();
@@ -60,7 +70,7 @@ export const FormModal: React.FC<{
       <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginTop: '14px' }}>
         <FormError message={error} />
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
-          <button type="button" onClick={onClose} className="btn-secondary">{readOnly ? 'Close' : 'Cancel'}</button>
+          <button type="button" onClick={close} className="btn-secondary">{readOnly ? 'Close' : 'Cancel'}</button>
           {!readOnly && (
             <button type="submit" disabled={submitting} className="btn-primary">{submitting ? 'Saving...' : submitLabel}</button>
           )}
@@ -68,7 +78,8 @@ export const FormModal: React.FC<{
       </div>
     </form>
   </Modal>
-);
+  );
+};
 
 /** Label around its control, so clicking the label focuses it and screen readers announce it. */
 export const Field: React.FC<{ label: string; hint?: string; children: React.ReactNode }> = ({ label, hint, children }) => (
@@ -79,13 +90,31 @@ export const Field: React.FC<{ label: string; hint?: string; children: React.Rea
   </label>
 );
 
-export const CheckField: React.FC<{ label: string; checked: boolean; onChange: (checked: boolean) => void; disabled?: boolean }> = ({
+/** Rarely needed fields, folded away. Opens by itself when one of them is filled in wrongly. */
+export const AdvancedOptions: React.FC<{ title?: string; defaultOpen?: boolean; children: React.ReactNode }> = ({ title = 'Advanced options', defaultOpen = false, children }) => {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <details
+      open={open}
+      onToggle={(e) => setOpen(e.currentTarget.open)}
+      onInvalidCapture={(e) => {
+        e.currentTarget.open = true; // at once, or the browser cannot show its message on the field
+      }}
+    >
+      <summary style={{ cursor: 'pointer', fontWeight: 600, color: 'var(--text-subtle)' }}>{title}</summary>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginTop: '12px' }}>{children}</div>
+    </details>
+  );
+};
+
+export const CheckField: React.FC<{ label: string; checked: boolean; onChange: (checked: boolean) => void; disabled?: boolean; title?: string }> = ({
   label,
   checked,
   onChange,
   disabled,
+  title,
 }) => (
-  <label style={{ display: 'flex', alignItems: 'center', gap: '7px', fontSize: '12.5px' }}>
+  <label title={title} style={{ display: 'flex', alignItems: 'center', gap: '7px', fontSize: '12.5px' }}>
     <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
     <span>{label}</span>
   </label>

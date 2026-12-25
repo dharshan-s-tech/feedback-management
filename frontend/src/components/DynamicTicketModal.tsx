@@ -3,15 +3,17 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { X, Plus, Paperclip, Mic, Square } from 'lucide-react';
 import { apiFetch, ProjectItem, Severity } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
+import { fieldNames } from '../lib/access';
 import { useOptions } from '../lib/options';
 import { personLabel } from '../lib/people';
 import { refreshTicketData } from '../lib/refresh';
 import { formatMinutes, SlaTimers } from '../lib/sla';
 import { FormError } from './Feedback';
-import { CheckField } from './Modal';
+import { AdvancedOptions, CheckField } from './Modal';
 import { DurationInput } from './SlaControls';
 import { useSlideReveal } from '../lib/motion';
-import { useDialog } from '../lib/useDialog';
+import { useGuardedClose } from '../lib/confirm';
+import { closeOnBackdrop, useDialog } from '../lib/useDialog';
 
 interface TicketSchemaResponse {
   project: { id: string; code: string; name: string };
@@ -22,6 +24,8 @@ interface TicketSchemaResponse {
     can_mark_internal_only: boolean;
     can_set_deadline: boolean;
     can_set_sla: boolean;
+    can_create: boolean;
+    can_assign_team: boolean;
   };
   sla_minutes: SlaTimers | null;
   modules: Array<{ id: string; name: string; visibility: string; description?: string; detail_label?: string | null }>;
@@ -38,18 +42,26 @@ interface DynamicTicketModalProps {
 }
 
 const NO_PROJECTS: ProjectItem[] = [];
+const NO_CAPABILITIES = {
+  can_set_bs_brief: false,
+  can_assign_owner: false,
+  can_assign_team: false,
+  can_mark_internal_only: false,
+  can_set_deadline: false,
+  can_set_sla: false,
+};
 
 export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
   defaultProjectId,
   onClose,
   onCreated,
 }) => {
-  const modalRef = useDialog(onClose);
   const queryClient = useQueryClient();
 
   const { user } = useAuth();
   const { labelOf } = useOptions();
   const isClient = user?.role.dashboard_archetype === 'client';
+  const names = fieldNames(isClient);
 
   const { data: projectsRes, isLoading: projectsLoading, error: projectsError } = useQuery({
     queryKey: ['projects'],
@@ -79,6 +91,9 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
   // Set once the ticket exists, so that retrying a failed upload never creates a second ticket
   const [created, setCreated] = useState<{ id: string; ticket_number: string } | null>(null);
   const micStream = useRef<MediaStream | null>(null);
+  const guardedClose = useGuardedClose(onClose);
+  const close = () => void guardedClose(!created && Boolean(subject || description || bsBrief || files.length || recording));
+  const modalRef = useDialog(close);
 
   // Release the microphone when the modal closes during a recording
   useEffect(() => () => micStream.current?.getTracks().forEach((t) => t.stop()), []);
@@ -89,11 +104,18 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
     }
   }, [projects, projectId]);
 
-  const { data: schema, isLoading: schemaLoading, error: schemaError } = useQuery({
+  const { data: loadedSchema, isLoading: schemaLoading, error: schemaError } = useQuery({
     queryKey: ['ticket-schema', projectId],
     queryFn: () => apiFetch<TicketSchemaResponse>(`/projects/${projectId}/ticket-schema`),
     enabled: Boolean(projectId),
   });
+
+  // Somebody who previews the client role gets the form of a client
+  const schema = loadedSchema && {
+    ...loadedSchema,
+    capabilities: isClient ? { ...NO_CAPABILITIES, can_create: loadedSchema.capabilities.can_create } : loadedSchema.capabilities,
+  };
+  const canCreate = Boolean(schema?.capabilities.can_create);
 
   const schemaSectionRef = useSlideReveal(schema?.project.id);
 
@@ -165,7 +187,7 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
       setMediaRecorder(mr);
       setRecording(true);
     } catch {
-      setError('Microphone permission unavailable in this browser');
+      setError('The microphone cannot be used. Allow it in your browser and try again.');
     }
   };
 
@@ -219,39 +241,38 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
       if (failed.length > 0) {
         setFiles(failed);
         setError(
-          `Ticket #${ticket.ticket_number} was created, but ${failed.length} file(s) could not be attached (${reason}). Submit again to retry only the upload, choose another file, or close this window.`
+          `Ticket #${ticket.ticket_number} was created, but ${failed.length} file(s) could not be attached (${reason}). Send again to retry only the upload, choose another file, or close this window.`
         );
         return;
       }
       onCreated?.(ticket.ticket_number);
       onClose();
     } catch (err: any) {
-      setError(err.message || 'Failed to submit ticket');
+      setError(err.message || 'The ticket could not be created');
     } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
+    <div className="modal-overlay" onMouseDown={closeOnBackdrop(close)}>
       <div
         ref={modalRef}
         role="dialog"
         tabIndex={-1}
         aria-modal="true"
-        aria-label={isClient ? 'Submit Feedback' : 'Raise Ticket'}
+        aria-label={isClient ? 'Send Feedback' : 'New Ticket'}
         className="modal-content"
-        onClick={(e) => e.stopPropagation()}
         style={{ maxWidth: '680px', padding: '24px', overflowY: 'auto' }}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
           <div>
             <h2 style={{ fontSize: '18px', fontWeight: 700 }}>
-              {isClient ? 'Submit Feedback' : 'Raise Ticket'}
+              {isClient ? 'Send Feedback' : 'New Ticket'}
             </h2>
             <p style={{ fontSize: '12px', color: 'var(--text-subtle)' }}>Fields marked * are required.</p>
           </div>
-          <button aria-label="Close" onClick={onClose} type="button" style={{ background: 'none', border: 'none', cursor: 'pointer' }}>
+          <button aria-label="Close" onClick={close} type="button" style={{ background: 'none', border: 'none', cursor: 'pointer' }}>
             <X size={18} />
           </button>
         </div>
@@ -259,10 +280,12 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
         <div style={{ marginBottom: '14px' }}>
           <FormError message={error || projectsError?.message || schemaError?.message} />
           {(projectsLoading || schemaLoading) && <p style={{ fontSize: '12.5px', color: 'var(--text-subtle)' }}>Loading form...</p>}
-          {projectsRes && projects.length === 0 && <p style={{ fontSize: '12.5px' }}>You are not assigned to any project yet.</p>}
+          {schema && !canCreate && <p role="status" style={{ fontSize: '12.5px' }}>You may not create tickets in this project. Choose another project or ask your administrator.</p>}
+          {projectsRes && projects.length === 0 && <p style={{ fontSize: '12.5px' }}>{isClient ? 'No projects are assigned to your account yet. Please contact support.' : 'You are not assigned to any project yet.'}</p>}
         </div>
 
-        <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '14px', fontSize: '13px' }}>
+        {/* Locked while sending: what is typed then would be lost */}
+        <form onSubmit={handleSubmit} inert={submitting} style={{ display: 'flex', flexDirection: 'column', gap: '14px', fontSize: '13px' }}>
           <label style={{ display: 'block' }}>
             <span style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>Project *</span>
             <select
@@ -272,7 +295,7 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
             >
               {projects.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.space_type ? `[${p.space_type.toUpperCase()}] ` : ''}{p.name} ({p.code})
+                  {p.name} ({p.code}){p.space_type ? ` · ${labelOf('space_types', p.space_type)}` : ''}
                 </option>
               ))}
             </select>
@@ -280,63 +303,54 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
 
           {schema && (
             <div ref={schemaSectionRef} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
-                <label style={{ display: 'block' }}>
-                  <span style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>Module</span>
+              <div style={{ display: 'grid', gridTemplateColumns: `repeat(${1 + Number(schema.modules.length > 0) + Number(schema.categories.length > 0)}, 1fr)`, gap: '10px' }}>
+                {schema.modules.length > 0 && <label style={{ display: 'block' }}>
+                  <span style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>{names.module}</span>
                   <select
                     value={moduleId}
                     onChange={(e) => handleModuleChange(e.target.value)}
                     style={{ width: '100%', height: '36px', padding: '0 8px' }}
                   >
-                    <option value="">-- Select Module --</option>
+                    <option value="">{`Choose ${isClient ? 'an area' : 'a module'}`}</option>
                     {schema.modules.map((m) => (
                       <option key={m.id} value={m.id}>
-                        {m.name} {m.visibility === 'internal_only' ? '(Internal)' : ''}
+                        {m.name} {m.visibility === 'internal_only' ? '(staff only)' : ''}
                       </option>
                     ))}
                   </select>
-                </label>
+                </label>}
 
-                <label style={{ display: 'block' }}>
+                {schema.categories.length > 0 && <label style={{ display: 'block' }}>
                   <span style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>Category</span>
                   <select
                     value={categoryId}
                     onChange={(e) => handleCategoryChange(e.target.value)}
                     style={{ width: '100%', height: '36px', padding: '0 8px' }}
                   >
-                    <option value="">-- Select Category --</option>
+                    <option value="">Choose a category</option>
                     {schema.categories.map((c) => (
                       <option key={c.id} value={c.id}>
-                        {c.name} {c.visibility === 'internal_only' ? '(Internal)' : ''}
+                        {c.name} {c.visibility === 'internal_only' ? '(staff only)' : ''}
                       </option>
                     ))}
                   </select>
-                </label>
+                </label>}
 
                 <label style={{ display: 'block' }}>
-                  <span style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>Severity *</span>
+                  <span style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>{names.severity} *</span>
                   <select
                     required
                     value={severity}
                     onChange={(e) => setSeverity(e.target.value as Severity)}
                     style={{ width: '100%', height: '36px', padding: '0 8px' }}
                   >
-                    <option value="" disabled>Select severity...</option>
+                    <option value="" disabled>Choose a {names.severity.toLowerCase()}</option>
                     {schema.severities.map((sev) => (
                       <option key={sev} value={sev}>{labelOf('severities', sev)}</option>
                     ))}
                   </select>
                 </label>
               </div>
-
-              {schema.capabilities.can_set_sla && (
-                <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-                  <CheckField label="Start an SLA timer" checked={slaEnabled} onChange={setSlaEnabled} />
-                  {slaEnabled && (
-                    <DurationInput label="SLA timer" minutes={slaMinutes} onChange={setSlaMinutes} placeholder={formatMinutes(schema.sla_minutes?.[severity])} />
-                  )}
-                </div>
-              )}
 
               {detailLabel && (
                 <label style={{ display: 'block' }}>
@@ -353,7 +367,7 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
               )}
 
               <label style={{ display: 'block' }}>
-                <span style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>Subject * (at least 3 characters)</span>
+                <span style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>{names.subject} * (at least 3 characters)</span>
                 <input
                   type="text"
                   required
@@ -373,73 +387,85 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
                   rows={3}
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  placeholder="Describe steps, observed behavior, and business impact..."
+                  placeholder="What happened, what did you expect, and how does it affect you?"
                   style={{ width: '100%', padding: '8px 10px', resize: 'vertical' }}
                 />
               </label>
 
-              {schema.capabilities.can_set_bs_brief && (
-                <label style={{ display: 'block' }}>
-                  <span style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--primary)', display: 'block', marginBottom: '4px' }}>Brief for the developers (optional)</span>
-                  <textarea
-                    rows={2}
-                    value={bsBrief}
-                    onChange={(e) => setBsBrief(e.target.value)}
-                    placeholder="What needs to be built or fixed, in technical terms"
-                    style={{ width: '100%', padding: '8px 10px', resize: 'vertical' }}
-                  />
-                </label>
-              )}
-
-              {(schema.capabilities.can_assign_owner || schema.capabilities.can_set_deadline) && (
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
-                  {schema.capabilities.can_assign_owner && (
-                    <>
-                      <label style={{ display: 'block' }}>
-                        <span style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>Assign Team</span>
-                        <select
-                          value={assignedTeamId}
-                          onChange={(e) => setAssignedTeamId(e.target.value)}
-                          style={{ width: '100%', height: '34px', padding: '0 8px' }}
-                        >
-                          <option value="">Module Default</option>
-                          {schema.assignable_teams.map((t) => (
-                            <option key={t.id} value={t.id}>
-                              {t.name}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                      <label style={{ display: 'block' }}>
-                        <span style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>Action Owner</span>
-                        <select
-                          value={actionOwnerId}
-                          onChange={(e) => setActionOwnerId(e.target.value)}
-                          style={{ width: '100%', height: '34px', padding: '0 8px' }}
-                        >
-                          <option value="">Module Default / Unassigned</option>
-                          {schema.assignable_users.map((u) => (
-                            <option key={u.id} value={u.id}>
-                              {personLabel(u, u.role)}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    </>
-                  )}
-
-                  {schema.capabilities.can_set_deadline && (
+              {(schema.capabilities.can_set_bs_brief || schema.capabilities.can_assign_owner || schema.capabilities.can_set_deadline || schema.capabilities.can_set_sla) && (
+                <AdvancedOptions title="Optional details">
+                  {schema.capabilities.can_set_bs_brief && (
                     <label style={{ display: 'block' }}>
-                      <span style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>Deadline Date</span>
-                      <input
-                        type="date"
-                        value={deadlineDate}
-                        onChange={(e) => setDeadlineDate(e.target.value)}
-                        style={{ width: '100%', height: '34px', padding: '0 8px' }}
+                      <span style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--primary)', display: 'block', marginBottom: '4px' }}>Team summary (hidden from the client)</span>
+                      <textarea
+                        rows={2}
+                        value={bsBrief}
+                        onChange={(e) => setBsBrief(e.target.value)}
+                        placeholder="Explain to the developers what needs to be built or fixed"
+                        style={{ width: '100%', padding: '8px 10px', resize: 'vertical' }}
                       />
                     </label>
                   )}
-                </div>
+
+                  {(schema.capabilities.can_assign_owner || schema.capabilities.can_set_deadline) && (
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
+                      {schema.capabilities.can_assign_owner && (
+                        <>
+                          {schema.capabilities.can_assign_team && <label style={{ display: 'block' }}>
+                            <span style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>Assign Team</span>
+                            <select
+                              value={assignedTeamId}
+                              onChange={(e) => setAssignedTeamId(e.target.value)}
+                              style={{ width: '100%', height: '34px', padding: '0 8px' }}
+                            >
+                              <option value="">Chosen by the module</option>
+                              {schema.assignable_teams.map((t) => (
+                                <option key={t.id} value={t.id}>
+                                  {t.name}
+                                </option>
+                              ))}
+                            </select>
+                          </label>}
+                          <label style={{ display: 'block' }}>
+                            <span style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>Action Owner</span>
+                            <select
+                              value={actionOwnerId}
+                              onChange={(e) => setActionOwnerId(e.target.value)}
+                              style={{ width: '100%', height: '34px', padding: '0 8px' }}
+                            >
+                              <option value="">Chosen by the module</option>
+                              {schema.assignable_users.map((u) => (
+                                <option key={u.id} value={u.id}>
+                                  {personLabel(u, u.role)}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        </>
+                      )}
+
+                      {schema.capabilities.can_set_deadline && (
+                        <label style={{ display: 'block' }}>
+                          <span style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-subtle)', display: 'block', marginBottom: '4px' }}>Deadline</span>
+                          <input
+                            type="date"
+                            value={deadlineDate}
+                            onChange={(e) => setDeadlineDate(e.target.value)}
+                            style={{ width: '100%', height: '34px', padding: '0 8px' }}
+                          />
+                        </label>
+                      )}
+                    </div>
+                  )}
+                  {schema.capabilities.can_set_sla && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                      <CheckField label="Set a time limit (SLA)" checked={slaEnabled} onChange={setSlaEnabled} />
+                      {slaEnabled && (
+                        <DurationInput label="Time limit" minutes={slaMinutes} onChange={setSlaMinutes} placeholder={formatMinutes(schema.sla_minutes?.[severity])} />
+                      )}
+                    </div>
+                  )}
+                </AdvancedOptions>
               )}
 
               {schema.capabilities.can_mark_internal_only && (
@@ -468,7 +494,7 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
                   <input
                     type="file"
                     multiple
-                    hidden
+                    className="visually-hidden"
                     onChange={(e) => {
                       const picked = Array.from(e.target.files || []);
                       e.target.value = ''; // so the same file can be picked again
@@ -480,22 +506,22 @@ export const DynamicTicketModal: React.FC<DynamicTicketModalProps> = ({
                   {recording ? <Square size={14} color="var(--urgent-dot)" /> : <Mic size={14} />}
                   <span>{recording ? 'Stop Voice Note' : 'Record Voice Note'}</span>
                 </button>
-                {files.length > 0 && (
-                  <span style={{ fontSize: '12px', color: 'var(--text-subtle)' }}>
-                    {files.length} file(s) queued ({files.map((f) => f.name).join(', ')})
-                  </span>
-                )}
+                {files.map((f, index) => (
+                  <button key={`${f.name}-${index}`} type="button" className="btn-secondary" title="Remove this file" aria-label={`Remove ${f.name}`} onClick={() => setFiles((prev) => prev.filter((other) => other !== f))} style={{ padding: '4px 9px', fontSize: '11.5px' }}>
+                    {f.name} <X size={11} />
+                  </button>
+                ))}
               </div>
             </div>
           )}
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '8px' }}>
-            <button type="button" onClick={onClose} className="btn-secondary">
+            <button type="button" onClick={close} className="btn-secondary">
               Cancel
             </button>
-            <button type="submit" disabled={submitting || !schema} className="btn-primary">
+            <button type="submit" disabled={submitting || recording || !canCreate} className="btn-primary">
               <Plus size={14} />
-              <span>{submitting ? 'Submitting...' : isClient ? 'Submit Feedback' : 'Submit Ticket'}</span>
+              <span>{submitting ? 'Sending...' : recording ? 'Stop the recording first' : isClient ? 'Send Feedback' : 'Create Ticket'}</span>
             </button>
           </div>
         </form>

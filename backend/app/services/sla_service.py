@@ -44,7 +44,7 @@ def merge_timers(current: Dict[str, int], changes: Any) -> Dict[str, int]:
         else:
             raise HTTPException(
                 status_code=422,
-                detail=f"The SLA timer for {SEVERITIES[severity]} must be between 1 and {settings.SLA_MAX_MINUTES} minutes",
+                detail=f"The time limit for {SEVERITIES[severity]} must be between 1 and {settings.SLA_MAX_MINUTES} minutes",
             )
     return merged
 
@@ -55,22 +55,22 @@ def start_timer(ticket: Ticket, project: Project, minutes: Optional[int]) -> boo
     if not target:
         raise HTTPException(
             status_code=422,
-            detail=f"This project has no SLA timer for severity {SEVERITIES[ticket.severity]}. Enter a duration.",
+            detail=f"This project has no time limit for severity {SEVERITIES[ticket.severity]}. Enter one.",
         )
     if not _is_valid(target):
-        raise HTTPException(status_code=422, detail=f"The SLA timer can be at most {settings.SLA_MAX_MINUTES} minutes")
+        raise HTTPException(status_code=422, detail=f"The time limit can be at most {settings.SLA_MAX_MINUTES} minutes")
     if ticket.sla_due_at is not None and target == ticket.sla_minutes:
         return False
     ticket.sla_minutes = target
     ticket.sla_due_at = _now() + datetime.timedelta(minutes=target)
-    ticket.sla_breached_at = None
+    ticket.sla_breached_at = ticket.sla_alerted_at = None
     return True
 
 
 def clear_timer(ticket: Ticket) -> bool:
     if ticket.sla_due_at is None:
         return False
-    ticket.sla_minutes = ticket.sla_due_at = ticket.sla_breached_at = None
+    ticket.sla_minutes = ticket.sla_due_at = ticket.sla_breached_at = ticket.sla_alerted_at = None
     return True
 
 

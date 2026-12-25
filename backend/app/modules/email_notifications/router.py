@@ -8,9 +8,18 @@ from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import String, cast, delete, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import check_project_permission, get_current_user, require_permission, require_staff, scope_to_projects, user_rate_limit
+from app.core.deps import (
+    check_project_permission,
+    get_accessible_projects_query,
+    get_current_user,
+    require_permission,
+    require_staff,
+    scope_to_projects,
+    user_rate_limit,
+)
 from app.core.config import settings
 from app.core.options import MAILBOX_SYNC_STATUSES
+from app.core.sanitizer import Trimmed
 from app.db.session import get_db
 from app.models import EmailDeliveryLog, EmailRoutingRule, Project, ProjectModule, SourceMailbox, User
 from app.services.audit_service import record_audit
@@ -23,7 +32,7 @@ router = APIRouter(tags=["Email Management & Delivery Log"])
 class EmailRouteUpsert(BaseModel):
     module_id: Optional[uuid.UUID] = None
     leader_user_id: Optional[uuid.UUID] = None
-    leader_name: str = Field(..., min_length=1, max_length=120)
+    leader_name: Trimmed = Field(..., min_length=1, max_length=120)
     to_emails: List[EmailStr] = Field(default_factory=list, max_length=50)
     cc_emails: List[EmailStr] = Field(default_factory=list, max_length=50)
     notify_on_new_feedback: bool = True
@@ -230,12 +239,21 @@ def _serialize_mailbox(m: SourceMailbox) -> Dict[str, Any]:
     }
 
 
+async def _assert_mailbox_access(db: AsyncSession, user: User, mailbox: SourceMailbox) -> None:
+    """A mailbox of a project is only for people who may manage the email of that project."""
+    if mailbox.project_id:
+        project = await db.get(Project, mailbox.project_id)
+        await check_project_permission(db, user, project, "email_route:manage")
+
+
 @router.get("/notifications/mailboxes")
 async def list_source_mailboxes(
-    _: User = Depends(require_permission("email_route:manage")),
+    user: User = Depends(require_permission("email_route:manage")),
     db: AsyncSession = Depends(get_db),
 ):
-    rows = (await db.execute(select(SourceMailbox).order_by(SourceMailbox.mailbox_address.asc()))).scalars().all()
+    projects = (await get_accessible_projects_query(db, user)).with_only_columns(Project.id)
+    stmt = select(SourceMailbox).where(or_(SourceMailbox.project_id.is_(None), SourceMailbox.project_id.in_(projects)))
+    rows = (await db.execute(stmt.order_by(SourceMailbox.mailbox_address.asc()))).scalars().all()
     return {"data": [_serialize_mailbox(m) for m in rows]}
 
 
@@ -258,7 +276,9 @@ async def upsert_source_mailbox(
     mailbox = (
         await db.execute(select(SourceMailbox).where(SourceMailbox.mailbox_address == addr).with_for_update())
     ).scalar_one_or_none()
-    if not mailbox:
+    if mailbox:
+        await _assert_mailbox_access(db, actor, mailbox)
+    else:
         mailbox = SourceMailbox(
             mailbox_address=addr,
             provider=provider.key,
@@ -319,9 +339,7 @@ async def delete_source_mailbox(
     mailbox = await db.get(SourceMailbox, mailbox_id)
     if not mailbox:
         raise HTTPException(status_code=404, detail="Mailbox not found")
-    if mailbox.project_id:
-        project = await db.get(Project, mailbox.project_id)
-        await check_project_permission(db, actor, project, "email_route:manage")
+    await _assert_mailbox_access(db, actor, mailbox)
     await record_audit(
         db,
         actor=actor,
@@ -343,15 +361,16 @@ async def delete_source_mailbox(
 )
 async def sync_mailbox_now(
     mailbox_id: uuid.UUID,
-    _: User = Depends(require_permission("email_route:manage")),
+    user: User = Depends(require_permission("email_route:manage")),
     db: AsyncSession = Depends(get_db),
 ):
     """Asks the background worker to look at this mailbox within a few seconds."""
     mailbox = await db.get(SourceMailbox, mailbox_id)
     if not mailbox:
         raise HTTPException(status_code=404, detail="Mailbox not found")
+    await _assert_mailbox_access(db, user, mailbox)
     if not settings.MAILBOX_POLLING_ENABLED:
-        raise HTTPException(status_code=409, detail="Mailbox polling is switched off on this server")
+        raise HTTPException(status_code=409, detail="Checking email inboxes is switched off on this server")
     if not mailbox.is_active or not mailbox.credentials_enc:
         raise HTTPException(status_code=409, detail="This mailbox is not active or not connected")
     mailbox.sync_requested_at = datetime.datetime.now(datetime.timezone.utc)
@@ -410,12 +429,12 @@ async def list_email_logs(
     if status_filter:
         stmt = stmt.where(EmailDeliveryLog.status == status_filter)
     if search and search.strip():
-        q = f"%{search.strip()}%"
+        q = search.strip()
         stmt = stmt.where(
             or_(
-                EmailDeliveryLog.subject.ilike(q),
-                EmailDeliveryLog.event_type.ilike(q),
-                cast(EmailDeliveryLog.to_emails, String).ilike(q),
+                EmailDeliveryLog.subject.icontains(q, autoescape=True),
+                EmailDeliveryLog.event_type.icontains(q, autoescape=True),
+                cast(EmailDeliveryLog.to_emails, String).icontains(q, autoescape=True),
             )
         )
     total = (await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one()

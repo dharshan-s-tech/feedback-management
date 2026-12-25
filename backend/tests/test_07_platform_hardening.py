@@ -4,6 +4,7 @@ import datetime
 import io
 import json
 import os
+import smtplib
 import subprocess
 import sys
 import time
@@ -19,6 +20,7 @@ from starlette.requests import Request
 from app.core.config import Settings, settings
 from app.core.rate_limit import client_ip
 from app.core.sanitizer import spreadsheet_safe
+from app.core.security import get_redis
 from app.models import AuditLog, EmailDeliveryLog, Ticket
 from app.modules.email_ingestion.router import generate_webhook_signature
 from app.modules.evidence_vault import scanner as scanner_module
@@ -306,3 +308,29 @@ async def test_migrations_upgrade_existing_data_and_match_models():
         await admin.close()
 
 
+@pytest.mark.asyncio
+async def test_refused_addresses_are_not_tried_again(client, monkeypatch):
+    def refuse(_msg):
+        raise smtplib.SMTPRecipientsRefused({"nobody@example.org": (550, b"No such user")})
+
+    log = EmailDeliveryLog(event_type="general", to_emails=["nobody@example.org"], cc_emails=[], subject="Hi", body_text="Hi", attempts=0)
+    monkeypatch.setattr(email_dispatcher, "_send_smtp", refuse)
+    async with TestSessionLocal() as db:
+        await email_dispatcher.deliver(db, log)
+        assert log.status == "failed" and log.attempts == 1
+        # Somebody got it: sent, and the log names who did not
+        log.attempts, log.to_emails = 0, ["nobody@example.org", "ann@example.org"]
+        monkeypatch.setattr(email_dispatcher, "_send_smtp", lambda _msg: {"nobody@example.org": (550, b"No such user")})
+        await email_dispatcher.deliver(db, log)
+        assert log.status == "sent" and "nobody@example.org" in log.error_message
+
+
+@pytest.mark.asyncio
+async def test_health_reports_a_stopped_worker(client):
+    key = "arq:queue:health-check"
+    await get_redis().delete(key)
+    res = await client.get("/health")
+    assert res.status_code == 200 and res.json()["worker"] is False
+    await get_redis().set(key, "ok", ex=5)
+    assert (await client.get("/health")).json()["worker"] is True
+    await get_redis().delete(key)

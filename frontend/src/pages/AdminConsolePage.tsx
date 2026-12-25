@@ -3,10 +3,12 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { Edit3, FolderOpen, FolderPlus, Trash2 } from 'lucide-react';
 import { apiFetch, ProjectItem } from '../lib/api';
+import { PAGE_NAMES, ticketsLink } from '../lib/access';
 import { useStaggerEntrance } from '../lib/motion';
 import { FlagBadge, FormError, QueryCard, SpaceBadge } from '../components/Feedback';
 import { useAuth } from '../context/AuthContext';
-import { useOptions } from '../lib/options';
+import { useConfirm } from '../lib/confirm';
+import { projectStatusBadge, useOptions } from '../lib/options';
 import { refreshTicketData } from '../lib/refresh';
 import { usePagedList } from '../lib/usePagedList';
 import { ListControls } from '../components/ListControls';
@@ -16,6 +18,7 @@ import { Tabs } from '../components/Tabs';
 import { useSubmit } from '../lib/useSubmit';
 
 export const AdminConsolePage: React.FC<{ onSelectTicket: (id: string) => void }> = ({ onSelectTicket }) => {
+  const confirm = useConfirm();
   const queryClient = useQueryClient();
   const { hasPermission } = useAuth();
   const { choices, labelOf } = useOptions();
@@ -37,13 +40,15 @@ export const AdminConsolePage: React.FC<{ onSelectTicket: (id: string) => void }
   const list = usePagedList(projects, (p) => `${p.code} ${p.name} ${p.client_org_name ?? ''} ${labelOf('project_statuses', p.status)}`);
   const animRef = useStaggerEntrance('.adm-anim', [projects.length, spaceFilter]);
 
-  const handleDelete = (p: ProjectItem) => {
-    const typed = window.prompt(
-      `This permanently deletes ${p.name} with its ${p.stats.total} ticket(s), files and settings. To keep them, set the status to archived instead.\n\nType ${p.code} to delete the project.`
-    );
-    if (typed === null) return;
+  const handleDelete = async (p: ProjectItem) => {
+    const confirmed = await confirm({
+      title: `Delete ${p.name}`,
+      text: `This permanently deletes the project with its ${p.stats.total} ticket(s), files and settings. To keep them, set its status to archived instead.`,
+      confirmLabel: 'Delete project',
+      typeToConfirm: p.code,
+    });
+    if (!confirmed) return;
     return submit(async () => {
-      if (typed.trim().toUpperCase() !== p.code.toUpperCase()) throw new Error(`${p.name} was not deleted: the code did not match.`);
       await apiFetch(`/projects/${p.id}`, { method: 'DELETE' });
       await refreshTicketData(queryClient);
     });
@@ -53,9 +58,9 @@ export const AdminConsolePage: React.FC<{ onSelectTicket: (id: string) => void }
     <div ref={animRef} className="page-canvas">
       <div className="adm-anim" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', marginBottom: '20px', flexWrap: 'wrap', gap: '12px' }}>
         <div>
-          <h1 style={{ fontSize: '23px', fontWeight: 700 }}>Projects</h1>
+          <h1 style={{ fontSize: '23px', fontWeight: 700 }}>{PAGE_NAMES.admin}</h1>
           <p style={{ fontSize: '13px', color: 'var(--text-subtle)' }}>
-            Manage Internal and External projects. <strong>Edit</strong> changes a project's details, <strong>Open</strong> shows its tickets, modules, categories, people, and email alerts.
+            All projects you can manage. <strong>Edit</strong> changes a project's details, <strong>Open</strong> shows its tickets, modules, categories, people, and email alerts.
           </p>
         </div>
 
@@ -78,7 +83,7 @@ export const AdminConsolePage: React.FC<{ onSelectTicket: (id: string) => void }
         <div className="ops-card adm-anim" style={{ textAlign: 'center', padding: '42px 24px' }}>
           <div style={{ fontSize: '16px', fontWeight: 700, marginBottom: '6px' }}>No projects yet</div>
           <p style={{ fontSize: '13px', color: 'var(--text-subtle)', marginBottom: '16px' }}>
-            Create your first External (client) or Internal (team) project to start adding modules and assigning teams.
+            Create your first project, then add modules and people to it.
           </p>
           {canCreate && (
             <button type="button" onClick={() => setFormFor('new')} className="btn-primary">
@@ -98,7 +103,7 @@ export const AdminConsolePage: React.FC<{ onSelectTicket: (id: string) => void }
                     <FlagBadge flag={p.project_flag} />
                     <span className="font-mono" style={{ fontSize: '11.5px', fontWeight: 700, color: 'var(--primary)' }}>{p.code}</span>
                     <SpaceBadge space={p.space_type} />
-                    {p.status !== 'active' && <span className="badge badge-high">{labelOf('project_statuses', p.status)}</span>}
+                    {p.status !== 'active' && <span className={projectStatusBadge(p.status)}>{labelOf('project_statuses', p.status)}</span>}
                   </div>
                   <h2 style={{ fontSize: '17px', fontWeight: 700 }}>{p.name}</h2>
                   {p.client_org_name && <div style={{ fontSize: '12px', color: 'var(--text-subtle)' }}>{p.client_org_name}</div>}
@@ -126,9 +131,9 @@ export const AdminConsolePage: React.FC<{ onSelectTicket: (id: string) => void }
               </div>
 
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', paddingTop: '10px', borderTop: '1px solid var(--border-subtle)' }}>
-                <span>Open: <strong>{p.stats.open}</strong> · Blocked: <strong style={{ color: p.stats.blocked > 0 ? 'var(--urgent-dot)' : 'inherit' }}>{p.stats.blocked}</strong></span>
+                <span><Link to={ticketsLink(p.id, { is_closed: 'false' })} style={{ color: 'inherit' }}>Open: <strong>{p.stats.open}</strong></Link> · <Link to={ticketsLink(p.id, { is_closed: 'false', only_blocked: 'true' })} style={{ color: 'inherit' }}>Blocked: <strong style={{ color: p.stats.blocked > 0 ? 'var(--urgent-dot)' : 'inherit' }}>{p.stats.blocked}</strong></Link></span>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', color: 'var(--text-subtle)' }}>
-                  <BreachedCount count={p.stats.sla_breached} /> {p.stats.closed} closed
+                  <BreachedCount count={p.stats.sla_breached} /> <Link to={ticketsLink(p.id, { is_closed: 'true' })} style={{ color: 'inherit' }}>{p.stats.closed} closed</Link>
                 </span>
               </div>
             </div>

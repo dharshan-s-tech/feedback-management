@@ -17,7 +17,18 @@ type OptionKey =
   | 'severities'
   | 'taxonomy_visibilities'
   | 'comment_visibilities'
+  | 'scan_verdicts'
+  | 'status_tones'
   | 'shift_suggestions';
+
+// One colour per project status on every page; a status without an entry looks neutral
+const PROJECT_STATUS_BADGES: Record<string, string> = {
+  active: 'badge-resolved',
+  at_risk: 'badge-critical',
+  on_hold: 'badge-high',
+  completed: 'badge-resolved',
+};
+export const projectStatusBadge = (status: string) => `badge ${PROJECT_STATUS_BADGES[status] ?? 'badge-medium'}`;
 
 // Fixed choices come from the server, which also validates them.
 export const useOptions = () => {

@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { apiFetch, UserProfile } from '../lib/api';
+import { apiFetch, RoleSummary, setPreviewing, setSessionEndHandler, UserProfile } from '../lib/api';
+import { RoleRow } from '../lib/people';
 
 export interface ProfileUpdatePayload {
   name?: string;
@@ -34,13 +35,22 @@ interface AuthContextValue {
   setAvailability: (availability: UserProfile['availability']) => Promise<void>;
   updateProfile: (payload: ProfileUpdatePayload) => Promise<UserProfile & { email_pending?: string | null }>;
   hasPermission: (key: string) => boolean;
+  /** Name of the role a Super Admin currently looks at the site as. */
+  previewRole: string | null;
+  startPreview: (role: RoleRow) => void;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const queryClient = useQueryClient();
-  const [user, setUser] = useState<UserProfile | null>(null);
+  const [account, setUser] = useState<UserProfile | null>(null);
+  const [preview, setPreview] = useState<RoleRow | null>(null);
+  // Only the screens change: the server still answers for the real account, and saving is switched off
+  const user: UserProfile | null =
+    account && preview
+      ? { ...account, role: preview as RoleRow & RoleSummary, permissions: preview.permissions, has_all_permissions: false }
+      : account;
   const [loading, setLoading] = useState(true);
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     const saved = localStorage.getItem('opsdesk_theme');
@@ -65,6 +75,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    setSessionEndHandler(() => {
+      setPreviewing(false);
+      setPreview(null);
+      setUser(null);
+      queryClient.clear();
+    });
+  }, [queryClient]);
 
   useEffect(() => {
     refreshUser();
@@ -95,7 +114,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return applyUser(res.user);
   };
 
+  const startPreview = (role: RoleRow) => {
+    setPreviewing(true);
+    setPreview(role);
+  };
+
   const logout = async () => {
+    setPreviewing(false);
+    setPreview(null);
     await apiFetch('/auth/logout', { method: 'POST' }).catch(() => {});
     setUser(null);
     queryClient.clear();
@@ -104,7 +130,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const toggleTheme = async () => {
     const next = theme === 'dark' ? 'light' : 'dark';
     setTheme(next);
-    if (user) {
+    if (user && !preview) {
       await apiFetch('/auth/preferences', {
         method: 'PATCH',
         body: JSON.stringify({ theme: next }),
@@ -148,6 +174,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setAvailability,
         updateProfile,
         hasPermission,
+        previewRole: preview?.name ?? null,
+        startPreview,
       }}
     >
       {children}

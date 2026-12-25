@@ -46,7 +46,7 @@ Business Support acts as the operational bridge between external client SPOCs an
    - **Upload Evidence Proof**: Attach screenshots, logs, or verification PDFs in the ticket drawer (`50 MB` max; dangerous executables are blocked).
 
 3. **Raising Internal Engineering Tickets**:
-   - Click **+ Raise Ticket** in the top bar to log internal bugs or cross-team tasks under Internal Space projects (`internal` visibility) or mark `Client Visible = false` on External projects so internal items stay hidden from clients.
+   - Click **+ New Ticket** in the top bar to log internal bugs or cross-team tasks under Internal Space projects (`internal` visibility) or mark `Client Visible = false` on External projects so internal items stay hidden from clients.
 
 ---
 

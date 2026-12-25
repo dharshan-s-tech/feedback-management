@@ -16,6 +16,7 @@ export const TwoFactorPanel: React.FC = () => {
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
   const [setup, setSetup] = useState<{ secret: string; otpauth_uri: string } | null>(null);
+  const [copied, setCopied] = useState(false);
   const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
 
   if (!user) return null;
@@ -78,6 +79,16 @@ export const TwoFactorPanel: React.FC = () => {
   );
   const buttons = { display: 'flex', gap: '8px', flexWrap: 'wrap' } as const;
 
+  const copyCodes = () =>
+    submit(async () => {
+      try {
+        await navigator.clipboard.writeText(recoveryCodes.join('\n'));
+        setCopied(true);
+      } catch {
+        throw new Error('Your browser does not allow copying here. Select the codes and copy them by hand.');
+      }
+    });
+
   let body: React.ReactNode;
   if (recoveryCodes.length > 0) {
     body = (
@@ -90,7 +101,7 @@ export const TwoFactorPanel: React.FC = () => {
           {recoveryCodes.join('\n')}
         </pre>
         <div style={buttons}>
-          <button type="button" className="btn-secondary" onClick={() => submit(() => navigator.clipboard.writeText(recoveryCodes.join('\n')))}>Copy</button>
+          <button type="button" className="btn-secondary" onClick={copyCodes}>{copied ? 'Copied' : 'Copy'}</button>
           <button type="button" className="btn-primary" disabled={submitting} onClick={finish}>I have saved them</button>
         </div>
       </>
@@ -118,13 +129,14 @@ export const TwoFactorPanel: React.FC = () => {
     body = form(
       () => showCodes('enable', { code: code.trim() }),
       <>
-        <p>Scan this with your authenticator app, then enter the code it shows.</p>
+        <p>Scan this with Google Authenticator, Microsoft Authenticator or a similar app, then enter the code it shows.</p>
         <div style={{ padding: '12px', backgroundColor: '#fff', borderRadius: '8px', width: 'fit-content' }}>
           <QRCodeSVG value={setup.otpauth_uri} size={176} title="QR code for your authenticator app" />
         </div>
-        <p style={{ fontSize: '12px' }}>
-          Cannot scan it? Enter this key: <code style={{ wordBreak: 'break-all' }}>{setup.secret}</code>
-        </p>
+        <details style={{ fontSize: '12px' }}>
+          <summary style={{ cursor: 'pointer' }}>Can't scan? Enter the key by hand</summary>
+          <p style={{ marginTop: '6px' }}><code style={{ wordBreak: 'break-all' }}>{setup.secret}</code></p>
+        </details>
         {codeField('Code from the app *')}
         <div style={buttons}>
           <button type="button" className="btn-secondary" onClick={reset}>Cancel</button>

@@ -1,7 +1,9 @@
 from __future__ import annotations
 import re
 from dataclasses import dataclass
-from typing import List, Tuple
+from typing import Annotated, List, Tuple
+
+from pydantic import StringConstraints
 
 # Pure regex credential/secret scrubbing for inbound emails (Zero AI).
 SECRET_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
@@ -59,3 +61,7 @@ def redact_secrets(text: str) -> SanitizedTextResult:
         redacted_types=redacted_types,
         redaction_count=redaction_count,
     )
+
+
+# For names and texts: spaces around them do not count towards the minimum length
+Trimmed = Annotated[str, StringConstraints(strip_whitespace=True)]

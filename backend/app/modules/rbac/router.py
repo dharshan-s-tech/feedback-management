@@ -13,14 +13,19 @@ from app.core.deps import (
     CLIENT_PERMISSIONS,
     assert_can_grant,
     assert_hierarchy_authority,
+    get_effective_role_and_permissions,
     get_session_user,
+    has_any,
     require_permission,
+    project_access_label,
     require_staff,
 )
 from app.core.options import (
     ARCHETYPES,
     AVAILABILITIES,
     COMMENT_VISIBILITIES,
+    SCAN_VERDICTS,
+    STATUS_TONES,
     PROJECT_STATUSES,
     SENIORITIES,
     SEVERITIES,
@@ -31,7 +36,9 @@ from app.core.options import (
     as_list,
     one_of,
 )
+from app.core.permissions import PERMISSION_GROUPS, describe, describe_all
 from app.core.security import NewPassword, hash_password_async
+from app.core.sanitizer import Trimmed
 from app.db.session import get_db
 from app.models import Permission, Project, ProjectMembership, ProjectTeam, Role, Team, TeamMembership, Ticket, User, WorkflowStatus
 from app.modules.auth.router import _clean_username, _generate_unique_username
@@ -44,8 +51,8 @@ router = APIRouter(prefix="/rbac", tags=["Dynamic RBAC, Users & Teams"])
 
 
 class RoleCreate(BaseModel):
-    slug: str = Field(..., min_length=2, max_length=64)
-    name: str = Field(..., min_length=2, max_length=120)
+    slug: Trimmed = Field(..., min_length=2, max_length=64)
+    name: Trimmed = Field(..., min_length=2, max_length=120)
     description: Optional[str] = None
     dashboard_archetype: str = Field("developer", pattern=one_of(ARCHETYPES))
     ticket_form_mode: str = Field("developer", pattern=one_of(ARCHETYPES))
@@ -54,7 +61,7 @@ class RoleCreate(BaseModel):
 
 
 class RoleUpdate(BaseModel):
-    name: Optional[str] = Field(None, min_length=2, max_length=120)
+    name: Optional[Trimmed] = Field(None, min_length=2, max_length=120)
     description: Optional[str] = None
     dashboard_archetype: Optional[str] = Field(None, pattern=one_of(ARCHETYPES))
     ticket_form_mode: Optional[str] = Field(None, pattern=one_of(ARCHETYPES))
@@ -64,25 +71,25 @@ class RoleUpdate(BaseModel):
 
 
 class UserCreate(BaseModel):
-    name: str = Field(..., min_length=2, max_length=120)
-    username: Optional[str] = Field(None, min_length=3, max_length=64)
+    name: Trimmed = Field(..., min_length=2, max_length=120)
+    username: Optional[Trimmed] = Field(None, min_length=3, max_length=64)
     email: EmailStr
     password: Optional[NewPassword] = None  # omitted = generate a one-time password
     role_id: uuid.UUID
     seniority: str = Field("junior", pattern=one_of(SENIORITIES))
     reports_to_id: Optional[uuid.UUID] = None
-    shift: str = Field("Standard", min_length=1, max_length=80)
+    shift: Trimmed = Field("Standard", min_length=1, max_length=80)
     availability: str = Field("available", pattern=one_of(AVAILABILITIES))
     backup_assignee_id: Optional[uuid.UUID] = None
 
 
 class UserUpdate(BaseModel):
-    name: Optional[str] = Field(None, min_length=2, max_length=120)
-    username: Optional[str] = Field(None, min_length=3, max_length=64)
+    name: Optional[Trimmed] = Field(None, min_length=2, max_length=120)
+    username: Optional[Trimmed] = Field(None, min_length=3, max_length=64)
     role_id: Optional[uuid.UUID] = None
     seniority: Optional[str] = Field(None, pattern=one_of(SENIORITIES))
     reports_to_id: Optional[uuid.UUID] = None
-    shift: Optional[str] = Field(None, min_length=1, max_length=80)
+    shift: Optional[Trimmed] = Field(None, min_length=1, max_length=80)
     availability: Optional[str] = Field(None, pattern=one_of(AVAILABILITIES))
     backup_assignee_id: Optional[uuid.UUID] = None
     is_active: Optional[bool] = None
@@ -100,7 +107,7 @@ def _assert_client_boundary(archetype: str, permission_keys: List[str]) -> None:
     if archetype == "client":
         extra = sorted(set(permission_keys) - CLIENT_PERMISSIONS)
         if extra:
-            raise HTTPException(status_code=400, detail=f"Client roles cannot hold staff permissions: {', '.join(extra)}")
+            raise HTTPException(status_code=400, detail=f"Client roles cannot hold staff permissions: {describe_all(extra)}")
 
 
 async def _assert_staff(
@@ -137,7 +144,7 @@ async def _assert_super_admin_remains(db: AsyncSession, target: User) -> None:
 
 
 class TeamCreate(BaseModel):
-    name: str = Field(..., min_length=2, max_length=120)
+    name: Trimmed = Field(..., min_length=2, max_length=120)
     team_type: str = Field("developer", pattern=one_of(TEAM_TYPES))
     description: Optional[str] = None
     lead_user_id: Optional[uuid.UUID] = None
@@ -147,7 +154,7 @@ class TeamCreate(BaseModel):
 class TeamUpdate(BaseModel):
     member_user_ids: Optional[List[uuid.UUID]] = None  # leaving it out keeps the members
     lead_user_id: Optional[uuid.UUID] = None  # null removes the lead, leaving it out keeps it
-    name: Optional[str] = Field(None, min_length=2, max_length=120)
+    name: Optional[Trimmed] = Field(None, min_length=2, max_length=120)
     team_type: Optional[str] = Field(None, pattern=one_of(TEAM_TYPES))
     description: Optional[str] = None
 
@@ -203,6 +210,8 @@ async def list_options(_: User = Depends(get_session_user)):
         "severities": as_list(SEVERITIES),
         "taxonomy_visibilities": as_list(TAXONOMY_VISIBILITIES),
         "comment_visibilities": as_list(COMMENT_VISIBILITIES),
+        "status_tones": as_list(STATUS_TONES),
+        "scan_verdicts": as_list(SCAN_VERDICTS),
         "shift_suggestions": [{"value": s, "label": s} for s in settings.SHIFT_SUGGESTIONS],
         "sla_max_minutes": settings.SLA_MAX_MINUTES,
         "version": settings.VERSION,
@@ -217,7 +226,12 @@ async def list_permissions(
     res = await db.execute(select(Permission).order_by(Permission.category, Permission.key))
     return {
         "data": [
-            {"id": str(p.id), "key": p.key, "category": p.category, "description": p.description}
+            {
+                "id": str(p.id),
+                "key": p.key,
+                "category": PERMISSION_GROUPS.get(p.category, p.category),
+                "description": describe(p.key, p.description),
+            }
             for p in res.scalars().all()
         ]
     }
@@ -242,6 +256,7 @@ async def list_roles(
                 "is_system_default": r.is_system_default,
                 "is_active": r.is_active,
                 "permissions": [p.key for p in r.permissions],
+                "project_access": project_access_label(r),
                 "can_manage": _may_manage(actor, r.hierarchy_rank),  # below the caller: may be assigned and edited
             }
             for r in res.scalars().all()
@@ -260,7 +275,7 @@ async def create_role(
     clean_slug = payload.slug.strip().lower().replace(" ", "_")
     dup = await db.execute(select(Role).where(Role.slug == clean_slug))
     if dup.scalar_one_or_none():
-        raise HTTPException(status_code=400, detail=f"Role slug '{clean_slug}' already exists")
+        raise HTTPException(status_code=400, detail=f"A role with the identifier '{clean_slug}' already exists")
 
     perms_res = await db.execute(select(Permission).where(Permission.key.in_(payload.permission_keys)))
     perms = list(perms_res.scalars().all())
@@ -283,7 +298,7 @@ async def create_role(
         action="role.created",
         entity_type="role",
         entity_id=str(role.id),
-        what_changed=f"Created dynamic role '{role.name}' (archetype={role.dashboard_archetype}, rank={role.hierarchy_rank})",
+        what_changed=f"Created role '{role.name}' (account type: {ARCHETYPES[role.dashboard_archetype]}, access level: {role.hierarchy_rank})",
         details={"permissions": [p.key for p in perms]},
     )
     await db.commit()
@@ -315,7 +330,7 @@ async def update_role(
             status_code=400, detail="A role cannot be switched between client and staff; create a new role instead"
         )
     if role.is_system_default and archetype != role.dashboard_archetype:
-        raise HTTPException(status_code=400, detail="The portal type of a built-in role cannot be changed")
+        raise HTTPException(status_code=400, detail="The account type of a built-in role cannot be changed")
     _assert_client_boundary(archetype, payload.permission_keys or [])
 
     if payload.name is not None:
@@ -340,7 +355,7 @@ async def update_role(
         action="role.updated",
         entity_type="role",
         entity_id=str(role.id),
-        what_changed=f"Updated dynamic role '{role.name}'",
+        what_changed=f"Updated role '{role.name}'",
         details={"permissions": [p.key for p in role.permissions]},
     )
     await db.commit()
@@ -422,6 +437,9 @@ async def list_users(
     }
 
     user_name_map = {u.id: u.name for u in users}
+    _, perms = await get_effective_role_and_permissions(db, actor)
+    manages = has_any(actor, perms, "user:manage")
+    sees_workload = manages or has_any(actor, perms, "team:view_workload")
     return {
         "data": [
             {
@@ -437,12 +455,13 @@ async def list_users(
                 "shift": u.shift,
                 "backup_assignee_id": str(u.backup_assignee_id) if u.backup_assignee_id else None,
                 "backup_assignee_name": user_name_map.get(u.backup_assignee_id) if u.backup_assignee_id else None,
-                "active_tickets": counts.get(u.id, 0),
+                "active_tickets": counts.get(u.id, 0) if sees_workload else None,
                 "is_active": u.is_active,
                 "pending_approval": u.pending_approval,
-                "two_factor_enabled": u.totp_enabled,
+                "two_factor_enabled": u.totp_enabled if manages else None,
+                "last_active_at": u.last_active_at.isoformat() if manages and u.last_active_at else None,
                 "can_manage": _may_manage(actor, u.role.hierarchy_rank, u),
-                "granted_permissions": u.granted_permissions,
+                "granted_permissions": u.granted_permissions if manages else [],
                 "project_flags": u.project_flags,
                 "role": {
                     "id": str(u.role.id),
@@ -476,6 +495,7 @@ async def create_user(
     if not target_role.is_active:
         raise HTTPException(status_code=400, detail="Role is deactivated")
     assert_hierarchy_authority(actor, target_role.hierarchy_rank)
+    await assert_can_grant(db, actor, [p.key for p in target_role.permissions])
     await _assert_staff(db, payload.reports_to_id, payload.backup_assignee_id)
 
     parts = payload.name.strip().split()
@@ -503,7 +523,7 @@ async def create_user(
         action="user.created",
         entity_type="user",
         entity_id=str(new_user.id),
-        what_changed=f"Onboarded user {new_user.name} ({target_role.name}, seniority={new_user.seniority})",
+        what_changed=f"Added {new_user.name} ({target_role.name}, seniority: {SENIORITIES.get(new_user.seniority, new_user.seniority)})",
     )
     await db.commit()
     # Shown once to the creating admin; only the hash is stored
@@ -521,6 +541,9 @@ async def admin_reset_password(
     if not target:
         raise HTTPException(status_code=404, detail="User not found")
     assert_hierarchy_authority(actor, target.role.hierarchy_rank, target)
+    # Whoever knows the password can sign in as this person
+    _, target_permissions = await get_effective_role_and_permissions(db, target)
+    await assert_can_grant(db, actor, target_permissions)
 
     temporary_password = secrets.token_urlsafe(16)
     target.password_hash = await hash_password_async(temporary_password)
@@ -597,7 +620,7 @@ async def update_user(
             )
         ).scalar_one_or_none()
         if dup_u:
-            raise HTTPException(status_code=400, detail=f"User ID '{clean_uname}' is already taken")
+            raise HTTPException(status_code=400, detail=f"Username '{clean_uname}' is already taken")
         target.username = clean_uname
     new_role: Optional[Role] = None
     if payload.role_id is not None:
@@ -609,6 +632,7 @@ async def update_user(
             if not new_role.is_active:
                 raise HTTPException(status_code=400, detail="Role is deactivated")
             assert_hierarchy_authority(actor, new_role.hierarchy_rank)
+            await assert_can_grant(db, actor, [p.key for p in new_role.permissions])
             if target.role.slug == "super_admin":
                 await _assert_super_admin_remains(db, target)
         target.role_id = new_role.id
@@ -644,7 +668,7 @@ async def update_user(
         action="user.updated",
         entity_type="user",
         entity_id=str(target.id),
-        what_changed=f"Updated user {target.name} profile/hierarchy",
+        what_changed=f"Updated user {target.name}",
         details=details,
     )
     await db.commit()
@@ -767,7 +791,7 @@ async def create_team(
         action="team.created",
         entity_type="team",
         entity_id=str(team.id),
-        what_changed=f"Created {team.team_type} team '{team.name}' with {len(member_ids)} members",
+        what_changed=f"Created team '{team.name}' ({TEAM_TYPES.get(team.team_type, team.team_type)}, {len(member_ids)} members)",
     )
     await db.commit()
     return {"status": "success", "team_id": str(team.id)}
