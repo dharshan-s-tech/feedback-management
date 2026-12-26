@@ -9,7 +9,7 @@ interface Update {
   id: string;
   ticket_number: string;
   subject: string;
-  status: { name: string; tone: StatusTone };
+  status: { name: string; tone: StatusTone; is_closed: boolean };
   reply: { author_name: string; content: string } | null;
   client_status_note: string | null;
   updated_at: string;

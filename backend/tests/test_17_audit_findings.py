@@ -380,6 +380,7 @@ async def test_staff_news_covers_own_tickets_without_private_comments(client: As
 
     await login_as(client, JUNIOR)
     assert "reassigned" in (await _news(client))[own["id"]] and other["id"] not in await _news(client)
+    assert (await client.get("/tickets/updates")).json()["data"][0]["status"]["is_closed"] is False
     assert (await client.post("/tickets/updates/seen")).status_code == 200
     assert await _news(client) == {}
     # What somebody did is no news to them

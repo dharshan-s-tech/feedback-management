@@ -153,9 +153,11 @@ class TicketFilters:
     project_id: Optional[uuid.UUID] = Query(None)
     space_type: Optional[str] = Query(None)
     module_id: Optional[uuid.UUID] = Query(None)
+    module_name: Optional[str] = Query(None)  # a bar of the charts: modules of several projects can share a name
     category_id: Optional[uuid.UUID] = Query(None)
     severity: Optional[str] = Query(None)
     status_id: Optional[uuid.UUID] = Query(None)
+    status_name: Optional[str] = Query(None)
     raised_by: Optional[str] = Query(None)
     source: Optional[str] = Query(None)
     date_from: Optional[datetime.date] = Query(None)
@@ -202,6 +204,15 @@ class TicketSorting:
         return [primary.nullslast()] + ([] if self.sort_by == "serial_no" else [desc(Ticket.serial_no)])
 
 
+def _shown_module_name(is_client: bool):
+    hidden = and_(ProjectModule.visibility == "internal_only", is_client)
+    return case((ProjectModule.id.is_(None), "Unassigned Module"), (hidden, "Other"), else_=ProjectModule.name)
+
+
+def _shown_status_name(is_client: bool):
+    return WorkflowStatus.client_label if is_client else WorkflowStatus.name
+
+
 async def _build_filtered_ticket_stmt(db: AsyncSession, user: User, filters: TicketFilters):
     role, _ = await get_effective_role_and_permissions(db, user, filters.project_id)
     proj_subq = (await get_accessible_projects_query(db, user)).with_only_columns(Project.id)
@@ -225,6 +236,10 @@ async def _build_filtered_ticket_stmt(db: AsyncSession, user: User, filters: Tic
         stmt = stmt.where(Project.space_type == filters.space_type)
     if filters.module_id:
         stmt = stmt.where(Ticket.module_id == filters.module_id)
+    if filters.module_name:
+        stmt = stmt.where(_shown_module_name(role.dashboard_archetype == "client") == filters.module_name)
+    if filters.status_name:
+        stmt = stmt.where(_shown_status_name(role.dashboard_archetype == "client") == filters.status_name)
     if filters.category_id:
         stmt = stmt.where(Ticket.category_id == filters.category_id)
     if filters.severity:
@@ -457,25 +472,27 @@ async def get_survey_charts(
     _, perms = await get_effective_role_and_permissions(db, user, filters.project_id)
     assert_any_permission(user, perms, "survey:view")
 
-    hidden = and_(ProjectModule.visibility == "internal_only", is_client)
-    module_name = case((ProjectModule.id.is_(None), "Unassigned Module"), (hidden, "Other"), else_=ProjectModule.name)
-    status_name = WorkflowStatus.client_label if is_client else WorkflowStatus.name
-
     async def count_by(column) -> List[tuple[Any, int]]:
         label = column.label("bucket")
         grouped = stmt.with_only_columns(label, func.count(Ticket.id)).group_by(label)
         return [(k, n) for k, n in (await db.execute(grouped)).all()]
 
-    by_module = await count_by(module_name)
+    by_module = await count_by(_shown_module_name(is_client))
     by_severity = {**dict.fromkeys(SEVERITIES, 0), **dict(await count_by(Ticket.severity))}
-    by_status = await count_by(status_name)
+    status_name = _shown_status_name(is_client).label("bucket")
+    # In the order of the workflow. Several statuses can share a name, e.g. for clients
+    by_status = await db.execute(
+        stmt.with_only_columns(status_name, func.count(Ticket.id), func.min(WorkflowStatus.tone))
+        .group_by(status_name)
+        .order_by(func.min(WorkflowStatus.sort_order), status_name)
+    )
     by_date = await count_by(func.date(Ticket.created_at))
 
     return {
         "total": sum(by_severity.values()),
         "by_module": [{"name": k, "count": v} for k, v in sorted(by_module, key=lambda x: -x[1])],
         "by_severity": [{"name": k, "count": v} for k, v in by_severity.items()],
-        "by_status": [{"name": k, "count": v} for k, v in by_status],
+        "by_status": [{"name": k, "count": v, "tone": tone} for k, v, tone in by_status],
         "by_date": [{"date": k.isoformat(), "count": v} for k, v in sorted(by_date)],
     }
 
@@ -733,7 +750,7 @@ async def _staff_updates(db: AsyncSession, user: User, role: Role, visible, sinc
             "id": str(t.id),
             "ticket_number": t.ticket_number,
             "subject": t.subject,
-            "status": {"name": ws.name, "tone": ws.tone},
+            "status": {"name": ws.name, "tone": ws.tone, "is_closed": ws.is_closed},
             "text": f"{log.actor_name}: {log.what_changed}",
             "updated_at": log.created_at.isoformat(),
         }
@@ -770,7 +787,7 @@ async def list_client_updates(user: User = Depends(get_current_user), db: AsyncS
                 "id": str(t.id),
                 "ticket_number": t.ticket_number,
                 "subject": t.subject,
-                "status": {"name": ws.client_label, "tone": ws.tone},
+                "status": {"name": ws.client_label, "tone": ws.tone, "is_closed": ws.is_closed},
                 "reply": {"author_name": replies[t.id].author_name, "content": replies[t.id].content} if t.id in replies else None,
                 "client_status_note": t.client_status_note,
                 "updated_at": t.client_updated_at.isoformat(),

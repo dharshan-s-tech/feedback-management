@@ -175,6 +175,19 @@ async def test_charts_and_export_follow_the_list_filters(client):
     assert serials == sorted(serials)
 
 
+async def test_every_bar_of_the_charts_opens_exactly_its_tickets(client):
+    await login_as(client, "clienta@opsdesk-test.com")
+    await _ticket(client, await _project(client))
+    for who in ("bs@opsdesk-test.com", "clienta@opsdesk-test.com"):
+        await login_as(client, who)
+        charts = (await client.get("/tickets/survey-charts")).json()
+        assert charts["by_module"] and charts["by_status"] and all(s["tone"] for s in charts["by_status"])
+        for bars, key in (("by_module", "module_name"), ("by_status", "status_name"), ("by_severity", "severity")):
+            assert sum(bar["count"] for bar in charts[bars]) == charts["total"]
+            for bar in charts[bars]:
+                assert (await client.get("/tickets", params={key: bar["name"]})).json()["total"] == bar["count"], (who, bar)
+
+
 async def test_ticket_form_only_offers_what_will_be_accepted(client):
     me = (await login_as(client, "junior@opsdesk-test.com"))["user"]["name"]
     project = await _project(client)

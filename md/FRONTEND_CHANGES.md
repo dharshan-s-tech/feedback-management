@@ -288,3 +288,41 @@ Changed files: `pages/AdminConsolePage.tsx`, `index.css` (`.project-row`).
 - One slim row per project instead of cards: code, name and client, teams, Open / Blocked / Closed (still links to the tickets), "Open" and a "..." menu with Edit and Delete. A click anywhere in the row opens the project.
 - The left edge is cobalt for external and slate for internal projects.
 - The forms and the delete question are unchanged.
+
+## 2026-12-26: ticket numbers on one line
+
+- `pages/RoleHomePages.tsx`: ticket numbers on the client and developer home pages no longer break over two lines.
+
+## 2026-12-26: open stages, clearer filters, boxed counters
+
+- `StatusBadge`: a status that does not close a ticket shows as "Open › In Progress". It follows the "closed" setting of the status. Applies wherever a status badge is shown: client and developer home, tickets list and board, ticket window, "What changed", Settings > Ticket Statuses.
+- Tabs and filters: the chosen one is solid cobalt with white text (`--primary`, `--on-primary`), in all pages.
+- Client and developer home: Open, Closed and Blocked on the project cards are small boxed buttons (`CountLink`, `.count-link`) instead of underlined links.
+
+## 2026-12-26: profile menu in the top bar
+
+- New `components/ProfileMenu.tsx`: moving the mouse (or the keyboard) onto the name in the top bar shows name, role, availability, "Open Profile" and "Log Out". A click on the name still opens the profile, and so does a tap on a touch screen.
+- The availability options come from the server and are saved at once.
+- `pages/ProfilePage.tsx` reads the availability from the signed-in user, so both places always show the same.
+
+## 2026-12-26: description on hover, priority colours
+
+- New `components/TicketPreview.tsx`: resting the mouse on a ticket's summary shows a small card with the description, the latest update and, for staff, the internal remarks. Used in the tickets list and board and on the client and developer home pages. Very long texts are shortened; the ticket window has all of it. Not on touch screens.
+- `index.css`: priorities are red (Critical), orange (High), yellow (Medium) and green (Low), in light and dark mode. Medium was blue, High was amber. Other tags that use the High colour, e.g. "Reopened by client", are orange too.
+
+## 2026-12-26: Project Pulse, cards and table
+
+- `pages/BusinessSupportHubPage.tsx`: cards of equal height with a shorter header and a one-line footer. New switch "Cards / Table" next to the search. The table has one row per project; resting the mouse on the name or the status shows the full text.
+- `components/ProjectHealth.tsx` (also on the project page): the four counts are one bar, still links to these tickets. The lines "blocked ticket(s) need attention", "client ticket(s) under support review" and "Nothing is waiting or blocked" are gone, because the counts show the same. "Past the time limit" stays, it is not in the counts.
+- New `components/HoverCard.tsx`: the hover card of the tickets, now shared with the projects. New `lib/projectCounts.ts`: the counts and their links.
+
+## 2026-12-26: Charts of the tickets
+
+- New `components/TicketCharts.tsx`, taken out of `pages/FeedbackWorkspacePage.tsx`. "Charts" shows only the diagrams, no table below. Search, Project, Filters and Export Excel stay; active filters are above the diagrams.
+- Priority is a ring with the total in the middle and a legend below. Modules and statuses have their number on the bar; statuses have the colour from Settings and the order of the workflow.
+- A click on a module, priority or status opens the list with exactly these tickets. For that the server has two new filters, `module_name` and `status_name`.
+- Changing between List, Board and Charts clears the ticked rows.
+
+## 2026-12-26: People & Teams
+
+- `pages/PeopleAndTeamsPage.tsx`: new role filter next to the search. In each row "Edit" stays, and Deactivate, Reset password, Reset two-factor and Delete are in the "..." menu.

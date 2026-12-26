@@ -15,10 +15,11 @@ import {
   Users,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { AVAILABILITY_COLORS, PAGE_NAMES, PAGE_PERMISSIONS, TICKET_SEARCH_ID } from '../lib/access';
+import { PAGE_NAMES, PAGE_PERMISSIONS, TICKET_SEARCH_ID } from '../lib/access';
 import { apiFetch, ProjectItem } from '../lib/api';
 import { useOptions } from '../lib/options';
 import { StaffUpdates } from './ClientUpdates';
+import { ProfileMenu } from './ProfileMenu';
 import { useSidebarEntrance } from '../lib/motion';
 import logoLight from '../assets/pravartak-logo-light.png';
 
@@ -231,16 +232,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onRaiseTicket, onS
               <span className="topbar-text">New Ticket</span>
             </button>}
 
-            <NavLink to="/profile" className="topbar-profile" title="View & edit your profile" aria-label="Profile">
-              <span className="topbar-avatar">
-                {user.initials}
-                {!isClient && <span className="topbar-availability" style={{ backgroundColor: AVAILABILITY_COLORS[user.availability] }} />}
-              </span>
-              <span className="topbar-person">
-                <strong>{user.name}</strong>
-                <span>{user.role.name}{isClient ? '' : ` · ${labelOf('availabilities', user.availability)}`}</span>
-              </span>
-            </NavLink>
+            <ProfileMenu onLogout={handleLogout} />
             <button type="button" className="btn-secondary" onClick={handleLogout} title="Sign out" aria-label="Sign out">
               <LogOut size={14} />
             </button>

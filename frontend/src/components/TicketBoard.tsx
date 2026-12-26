@@ -7,8 +7,9 @@ import { refreshTicketData } from '../lib/refresh';
 import { useSubmit } from '../lib/useSubmit';
 import { FormError, StatusBadge } from './Feedback';
 import { SlaBadge } from './SlaControls';
+import { TicketPreview } from './TicketPreview';
 
-type Column = Pick<WorkflowStatusItem, 'id' | 'name' | 'tone'> & Partial<WorkflowStatusItem>;
+type Column = Pick<WorkflowStatusItem, 'id' | 'name' | 'tone' | 'is_closed'> & Partial<WorkflowStatusItem>;
 
 /** The tickets of the list as cards, one column per status. Dropping a card elsewhere changes its status. */
 export const TicketBoard: React.FC<{
@@ -73,7 +74,7 @@ export const TicketBoard: React.FC<{
                   style={{ flexDirection: 'column', alignItems: 'flex-start', gap: '5px', textAlign: 'left', whiteSpace: 'normal', overflowWrap: 'anywhere' }}
                 >
                   <span className="font-mono" style={{ fontSize: '11px', color: 'var(--primary)' }}>#{t.ticket_number}</span>
-                  <strong style={{ fontSize: '12.5px' }}>{t.subject}</strong>
+                  <TicketPreview ticket={t}><strong style={{ fontSize: '12.5px' }}>{t.subject}</strong></TicketPreview>
                   <span style={{ display: 'flex', gap: '5px', flexWrap: 'wrap' }}>
                     <span className={`badge badge-${t.severity}`}>{labelOf('severities', t.severity)}</span>
                     {t.is_blocked && <span className="badge badge-critical">BLOCKED</span>}

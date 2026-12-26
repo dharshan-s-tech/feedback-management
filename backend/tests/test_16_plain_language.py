@@ -126,6 +126,7 @@ async def test_client_sees_news_until_marked_as_read(client: AsyncClient):
     await login_as(client, "clienta@opsdesk-test.com")
     entry = (await news())[0]
     assert entry["id"] == ticket_id and entry["reply"]["content"] == "We found it"
+    assert entry["status"]["is_closed"] is False  # shown as a stage of "Open"
     await client.post("/tickets/updates/seen")
     assert await news() == []
 

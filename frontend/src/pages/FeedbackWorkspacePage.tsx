@@ -1,13 +1,14 @@
 import React, { useState } from 'react';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowDown, ArrowUp, BarChart3, Calendar, CheckSquare, ChevronDown, Clock, Columns3, Filter, Kanban, MoreHorizontal, Paperclip, RotateCcw, Search, ShieldAlert, Table2, Trash2, X } from 'lucide-react';
-import { Bar, BarChart, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { apiFetch, ProjectItem, TicketRow, WorkflowStatusItem } from '../lib/api';
 import { useLocation, useSearchParams } from 'react-router-dom';
-import { DownloadButton, FormError, QueryCard, StatusBadge, TableNote } from '../components/Feedback';
+import { DownloadButton, EmptyState, FormError, QueryCard, StatusBadge, TableNote } from '../components/Feedback';
 import { MenuItem, Popover } from '../components/Popover';
 import { Tabs } from '../components/Tabs';
 import { CopyNumber, DeadlineBadge, QuickEdit } from '../components/TicketCells';
+import { TicketChartData, TicketCharts } from '../components/TicketCharts';
+import { TicketPreview } from '../components/TicketPreview';
 import { AdvancedOptions, Field, Modal } from '../components/Modal';
 import { TicketBoard } from '../components/TicketBoard';
 import { SlaAlerts, SlaBadge, SlaTimersModal } from '../components/SlaControls';
@@ -63,22 +64,15 @@ const EXTRA_COLUMNS = ['category', 'date', 'raised_by'];
 const COLUMNS_PREFERENCE = 'tickets';
 const DENSITY_PREFERENCE = 'tickets_density';
 
-const CHART_COLORS = ['primary', 'high-dot', 'resolved-dot', 'urgent-dot', 'low-dot', 'text-subtle'].map((name) => `var(--${name})`);
-
-const SEVERITY_COLORS: Record<string, string> = { critical: 'var(--urgent-dot)', high: 'var(--high-dot)', medium: 'var(--medium-dot)', low: 'var(--low-dot)' };
-
-const TOOLTIP_COLORS = {
-  contentStyle: { backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-subtle)' },
-  itemStyle: { color: 'var(--text-main)' },
-};
-
 const NO_FILTERS = {
   project_id: '',
   space_type: '',
   module_id: '',
+  module_name: '',
   category_id: '',
   severity: '',
   status_id: '',
+  status_name: '',
   source: '',
   raised_by: '',
   date_from: '',
@@ -124,7 +118,8 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
   const { project_id: projectId } = filters;
   // A new filter starts at the first page, otherwise the list can look empty
   const changeFilters = (patch: Partial<typeof filters>) => {
-    setFilters((prev) => ({ ...prev, ...patch }));
+    // A bar of the charts filters by name, the menus by the exact status or module: only one of them at a time
+    setFilters((prev) => ({ ...prev, ...('status_id' in patch && { status_name: '' }), ...('module_id' in patch && { module_name: '' }), ...patch }));
     setPage(1);
   };
   const settled = useDebounced(filters);
@@ -230,17 +225,11 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
   const chartsQuery = useQuery({
     queryKey: ['survey-charts', queryString],
     queryFn: () =>
-      apiFetch<{
-        total: number;
-        by_module: Array<{ name: string; count: number }>;
-        by_severity: Array<{ name: string; count: number }>;
-        by_status: Array<{ name: string; count: number }>;
-      }>(`/tickets/survey-charts?${queryString}`),
+      apiFetch<TicketChartData>(`/tickets/survey-charts?${queryString}`),
     enabled: showCharts,
   });
 
   const chartsRes = chartsQuery.data;
-  const severities = (chartsRes?.by_severity || []).filter((row) => row.count > 0);
 
   const meetingProjectId = mnProjectId;
   const meetingsQuery = useQuery({
@@ -279,6 +268,8 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
     { key: 'unassigned', label: 'Unassigned' },
     { key: 'severity', label: `${names.severity}: ${labelOf('severities', filters.severity)}` },
     { key: 'module_id', label: `${names.module}: ${nameOf(modules, filters.module_id, '...')}` },
+    { key: 'module_name', label: `${names.module}: ${filters.module_name}` },
+    { key: 'status_name', label: `Status: ${filters.status_name}` },
     { key: 'category_id', label: `Category: ${nameOf(categories, filters.category_id, '...')}` },
     { key: 'source', label: `Source: ${labelOf('ticket_sources', filters.source)}` },
     { key: 'raised_by', label: `Raised by: ${filters.raised_by}` },
@@ -450,10 +441,10 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
         return <span className={`badge badge-${t.severity}`}><span className="badge-dot" />{labelOf('severities', t.severity)}</span>;
       case 'description':
         return (
-          <span className="cell-line" title={t.subject}>
+          <TicketPreview ticket={t}><span className="cell-line">
             <span className="one-line" style={{ fontWeight: 600 }}>{t.subject}</span>
             {t.attachments.length > 0 && <span title={`${t.attachments.length} attachment(s)`} style={{ display: 'inline-flex', alignItems: 'center', gap: '2px', fontSize: '11px', color: 'var(--text-subtle)' }}><Paperclip size={11} />{t.attachments.length}</span>}
-          </span>
+          </span></TicketPreview>
         );
       case 'deadline':
         return <span className="cell-line"><SlaBadge sla={t.sla} isClosed={t.status.is_closed} />{(t.deadline_date || !t.sla?.enabled) && <DeadlineBadge day={t.deadline_date} isClosed={t.status.is_closed} />}</span>;
@@ -533,8 +524,8 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
             items={views}
             onChange={(key) => {
               setView(key);
+              setSelectedIds([]);
               if ((key === 'board') !== showBoard) {
-                setSelectedIds([]);
                 setPage(1);
                 setPageSize(key === 'board' ? 50 : 10);
               }
@@ -581,7 +572,7 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
         <Popover label="Filters" align="right" trigger={<><Filter size={14} /> <span>Filters{chips.length > 0 && ` (${chips.length})`}</span> <ChevronDown size={13} /></>}>
           {() => filterPanel}
         </Popover>
-        {!showBoard && (
+        {view === 'table' && (
           <Popover label="Choose columns" align="right" trigger={<><Columns3 size={14} /> <span>Columns</span></>}>
             {() => (
               <>
@@ -605,58 +596,6 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
       {!isClient && <SlaAlerts projectId={projectId} onSelectTicket={onSelectTicket} />}
       {showTimers && project && <SlaTimersModal project={project} onClose={() => setShowTimers(false)} />}
 
-      {/* Live Survey Charts Panel */}
-      {showCharts && !chartsRes && <QueryCard query={chartsQuery} />}
-      {showCharts && chartsRes && (
-        <div className="ops-card fb-anim" style={{ marginBottom: '18px', display: 'grid', gridTemplateColumns: '1.2fr 1fr 1fr', gap: '18px' }}>
-          <div>
-            <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '10px' }}>
-              By {names.module} ({chartsRes.total} entries)
-            </div>
-            <div style={{ width: '100%', height: '200px' }}>
-              <ResponsiveContainer>
-                <BarChart data={chartsRes.by_module}>
-                  <XAxis dataKey="name" tick={{ fontSize: 10, fill: 'var(--text-subtle)' }} />
-                  <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: 'var(--text-subtle)' }} />
-                  <Tooltip {...TOOLTIP_COLORS} />
-                  <Bar dataKey="count" fill="var(--primary)" radius={[4, 4, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
-
-          <div>
-            <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '10px' }}>By {names.severity}</div>
-            <div style={{ width: '100%', height: '200px' }}>
-              <ResponsiveContainer>
-                <PieChart>
-                  <Pie data={severities.map((row) => ({ ...row, name: labelOf('severities', row.name) }))} dataKey="count" nameKey="name" outerRadius={60} label={({ name, value }) => `${name}: ${value}`}>
-                    {severities.map((row, idx) => (
-                      <Cell key={row.name} fill={SEVERITY_COLORS[row.name] ?? CHART_COLORS[idx % CHART_COLORS.length]} />
-                    ))}
-                  </Pie>
-                  <Tooltip {...TOOLTIP_COLORS} />
-                </PieChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
-
-          <div>
-            <div style={{ fontSize: '13px', fontWeight: 600, marginBottom: '10px' }}>By Status</div>
-            <div style={{ width: '100%', height: '200px' }}>
-              <ResponsiveContainer>
-                <BarChart data={chartsRes.by_status} layout="vertical">
-                  <XAxis type="number" allowDecimals={false} tick={{ fontSize: 11, fill: 'var(--text-subtle)' }} />
-                  <YAxis dataKey="name" type="category" width={110} tick={{ fontSize: 10, fill: 'var(--text-subtle)' }} />
-                  <Tooltip {...TOOLTIP_COLORS} />
-                  <Bar dataKey="count" fill="var(--resolved-dot)" radius={[0, 4, 4, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
-        </div>
-      )}
-
       {chips.length > 0 && (
         <div role="group" aria-label="Active filters" style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '12px' }}>
           {chips.map((c) => (
@@ -669,10 +608,22 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
       )}
       {rowError && <div style={{ marginBottom: '12px' }}><FormError message={rowError} /></div>}
 
+      {showCharts && (!chartsRes ? <QueryCard query={chartsQuery} /> : chartsRes.total === 0 ? (
+        <EmptyState icon={BarChart3} title="Nothing to show" text={isFiltered ? 'No tickets match these filters.' : 'No tickets yet.'} />
+      ) : (
+        <TicketCharts
+          data={chartsRes}
+          names={names}
+          onPick={(filter) => {
+            changeFilters({ ...('module_name' in filter && { module_id: '' }), ...('status_name' in filter && { status_id: '' }), ...filter });
+            setView('table');
+          }}
+        />
+      ))}
       {showBoard && <TicketBoard tickets={tickets} statuses={statuses} canMove={canBulkStatus} onSelectTicket={onSelectTicket} />}
 
       {/* Table */}
-      <div className="ops-card fb-anim ticket-table" style={{ display: showBoard ? 'none' : undefined }}>
+      <div className="ops-card fb-anim ticket-table" style={{ display: view === 'table' ? undefined : 'none' }}>
         <table className={`ops-table${compact ? ' compact' : ''}`}>
           <thead>
             <tr>
@@ -732,7 +683,7 @@ export const FeedbackWorkspacePage: React.FC<FeedbackWorkspacePageProps> = ({
         </table>
       </div>
 
-      <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginTop: '12px' }}>
+      <div style={{ display: showCharts ? 'none' : 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginTop: '12px' }}>
         <select aria-label="Rows per page" value={pageSize} onChange={(e) => { setPageSize(Number(e.target.value)); setPage(1); }} style={{ height: '30px', padding: '0 6px', fontSize: '12px' }}>
           {[5, 10, 25, 50].map((n) => <option key={n} value={n}>{n} rows</option>)}
         </select>

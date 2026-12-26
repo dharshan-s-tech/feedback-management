@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { UserPlus, UserRound, Users } from 'lucide-react';
+import { MoreHorizontal, UserPlus, UserRound, Users } from 'lucide-react';
 import { apiFetch, ProjectItem } from '../lib/api';
 import { RoleRow, TeamRow, UserRow } from '../lib/people';
 import { useConfirm } from '../lib/confirm';
@@ -13,6 +13,7 @@ import { useStaggerEntrance } from '../lib/motion';
 import { useAuth } from '../context/AuthContext';
 import { FormError, TableNote } from '../components/Feedback';
 import { ListControls } from '../components/ListControls';
+import { MenuItem, Popover } from '../components/Popover';
 import { Tabs } from '../components/Tabs';
 import { TeamModal, UserModal } from '../components/PeopleModals';
 
@@ -31,6 +32,7 @@ export const PeopleAndTeamsPage: React.FC = () => {
   const [userModal, setUserModal] = useState<UserRow | 'new' | null>(null);
   const [teamModal, setTeamModal] = useState<TeamRow | 'new' | null>(null);
   const [flag, setFlag] = useState('');
+  const [roleId, setRoleId] = useState('');
   const [msg, setMsg] = useState('');
 
   const usersQuery = useQuery({
@@ -59,7 +61,7 @@ export const PeopleAndTeamsPage: React.FC = () => {
   const roles = rolesQuery.data?.data || [];
   const pendingUsers = users.filter((u) => u.pending_approval);
   const staff = users.filter((u) => u.is_active && u.role.dashboard_archetype !== 'client');
-  const userList = usePagedList(users.filter(inProject), (u) => `${u.name} ${u.username ?? ''} ${u.email} ${u.role.name} ${stateOf(u)}`);
+  const userList = usePagedList(users.filter((u) => inProject(u) && (!roleId || u.role.id === roleId)), (u) => `${u.name} ${u.username ?? ''} ${u.email} ${u.role.name} ${stateOf(u)}`);
   const teamList = usePagedList(teams.filter(inProject), (t) => `${t.name} ${labelOf('team_types', t.team_type)} ${t.members.map((m) => m.name).join(' ')}`);
   const animRef = useStaggerEntrance('.ppl-anim', [tab]);
 
@@ -188,7 +190,12 @@ export const PeopleAndTeamsPage: React.FC = () => {
 
       {tab === 'users' ? (
         <>
-          <ListControls list={userList} placeholder="Search name, username, email, role or status" />
+          <ListControls list={userList} placeholder="Search name, username, email, role or status">
+            <select aria-label="Role" value={roleId} onChange={(e) => { setRoleId(e.target.value); userList.setPage(1); }} style={{ height: '34px', maxWidth: '230px', padding: '0 10px', fontSize: '12.5px' }}>
+              <option value="">All roles</option>
+              {roles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+            </select>
+          </ListControls>
           <div className="ops-card ppl-anim" style={{ padding: 0, overflowX: 'auto' }}>
             <table className="ops-table">
               <thead>
@@ -216,19 +223,19 @@ export const PeopleAndTeamsPage: React.FC = () => {
                     <td className="font-mono">{u.active_tickets ?? '—'}</td>
                     <td>
                       {canManageUsers && u.can_manage && (
-                        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', minWidth: '150px' }}>
+                        <div className="ops-table-actions">
                           <button type="button" onClick={() => setUserModal(u)} className="btn-secondary" style={smallButton}>Edit</button>
                           {u.id !== me?.id && (
-                            <>
-                              <button type="button" disabled={submitting} onClick={() => handleToggleActive(u)} className="btn-secondary" style={smallButton}>
-                                {u.is_active ? 'Deactivate' : 'Activate'}
-                              </button>
-                              <button type="button" disabled={submitting} onClick={() => handleResetPassword(u)} className="btn-secondary" style={smallButton}>Reset password</button>
-                              {u.two_factor_enabled && (
-                                <button type="button" disabled={submitting} onClick={() => handleResetTwoFactor(u)} className="btn-secondary" style={smallButton}>Reset two-factor</button>
+                            <Popover label={`More actions for ${u.name}`} align="right" style={smallButton} trigger={<MoreHorizontal size={14} />}>
+                              {(close) => (
+                                <>
+                                  <MenuItem disabled={submitting} onClick={() => { close(); void handleToggleActive(u); }}>{u.is_active ? 'Deactivate' : 'Activate'}</MenuItem>
+                                  <MenuItem disabled={submitting} onClick={() => { close(); void handleResetPassword(u); }}>Reset password</MenuItem>
+                                  {u.two_factor_enabled && <MenuItem disabled={submitting} onClick={() => { close(); void handleResetTwoFactor(u); }}>Reset two-factor</MenuItem>}
+                                  <MenuItem danger disabled={submitting} onClick={() => { close(); void handleDeleteUser(u); }}>Delete</MenuItem>
+                                </>
                               )}
-                              <button type="button" disabled={submitting} onClick={() => handleDeleteUser(u)} className="btn-secondary" style={smallButton}>Delete</button>
-                            </>
+                            </Popover>
                           )}
                         </div>
                       )}

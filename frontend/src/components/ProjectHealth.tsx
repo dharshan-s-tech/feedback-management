@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, CheckCircle2, Clock, MessageSquareWarning, Save } from 'lucide-react';
+import { Clock, Save } from 'lucide-react';
 import { apiFetch, ProjectStats, SpaceType } from '../lib/api';
 import { Link } from 'react-router-dom';
-import { CLIENT_TEXT_HINT, ticketsLink } from '../lib/access';
+import { CLIENT_TEXT_HINT } from '../lib/access';
 import { useGuardedClose } from '../lib/confirm';
 import { useOptions } from '../lib/options';
+import { projectCounts } from '../lib/projectCounts';
 import { refreshTicketData } from '../lib/refresh';
 import { useSubmit } from '../lib/useSubmit';
 import { FormError } from './Feedback';
@@ -17,67 +18,39 @@ interface Props {
   onDone: () => void;
 }
 
-const signal = { display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11.5px' } as const;
+/** Ticket counts, the status text for the client, and tickets that are late. */
+export const ProjectHealth: React.FC<Props> = ({ project, stats, editing, onDone }) => (
+  <>
+    <div className="metric-strip">
+      {projectCounts(project.id, stats).map((c) => (
+        <Link key={c.label} to={c.to} title={`Show these tickets: ${c.label}`}>
+          <strong style={{ color: c.color }}>{c.value}</strong> {c.label}
+        </Link>
+      ))}
+    </div>
 
-/** Ticket counts, the status text for the client, and what needs attention. */
-export const ProjectHealth: React.FC<Props> = ({ project, stats, editing, onDone }) => {
-  const counts: Array<{ label: string; value: number; filters: Record<string, string>; color?: string }> = [
-    { label: 'Open', value: stats.open, filters: { is_closed: 'false' } },
-    { label: 'Blocked', value: stats.blocked, filters: { is_closed: 'false', only_blocked: 'true' }, color: stats.blocked > 0 ? 'var(--urgent-text)' : undefined },
-    { label: 'Under Review', value: stats.needs_translation, filters: { is_closed: 'false', needs_review: 'true' }, color: stats.needs_translation > 0 ? 'var(--high-text)' : undefined },
-    { label: 'Closed', value: stats.closed, filters: { is_closed: 'true' }, color: 'var(--resolved-text)' },
-  ];
-  return (
-    <>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '8px' }}>
-        {counts.map((c) => (
-          <Link key={c.label} to={ticketsLink(project.id, c.filters)} title={`Show these tickets: ${c.label}`} style={{ padding: '8px', borderRadius: '6px', backgroundColor: 'var(--bg-card-subtle)', textAlign: 'center', color: 'inherit', textDecoration: 'none' }}>
-            <div style={{ fontSize: '18px', fontWeight: 700, color: c.color }}>{c.value}</div>
-            <div style={{ fontSize: '10.5px', color: 'var(--text-subtle)' }}>{c.label}</div>
-          </Link>
-        ))}
+    {editing ? (
+      <StatusForm project={project} onDone={onDone} />
+    ) : (
+      <div style={{ fontSize: '12.5px', color: 'var(--text-muted)', padding: '10px', borderRadius: '8px', backgroundColor: 'var(--bg-card-subtle)' }}>
+        <strong style={{ display: 'block', fontSize: '11px', color: 'var(--text-subtle)', marginBottom: '2px' }}>
+          {project.space_type === 'internal' ? 'PROJECT STATUS' : 'STATUS TEXT FOR THE CLIENT'}
+        </strong>
+        {project.health_summary || 'No status update yet.'}
       </div>
+    )}
 
-      {editing ? (
-        <StatusForm project={project} onDone={onDone} />
-      ) : (
-        <div style={{ fontSize: '12.5px', color: 'var(--text-muted)', padding: '10px', borderRadius: '8px', backgroundColor: 'var(--bg-card-subtle)' }}>
-          <strong style={{ display: 'block', fontSize: '11px', color: 'var(--text-subtle)', marginBottom: '2px' }}>
-            {project.space_type === 'internal' ? 'PROJECT STATUS' : 'STATUS TEXT FOR THE CLIENT'}
-          </strong>
-          {project.health_summary || 'No status update yet.'}
-        </div>
-      )}
+    {stats.sla_breached > 0 && (
+      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11.5px', color: 'var(--urgent-text)' }}>
+        <Clock size={13} />
+        <span>{stats.sla_breached} open ticket(s) past the time limit</span>
+      </div>
+    )}
+  </>
+);
 
-      {stats.blocked > 0 && (
-        <div style={{ ...signal, color: 'var(--urgent-text)' }}>
-          <AlertTriangle size={13} />
-          <span>{stats.blocked} blocked ticket(s) need attention from support or the team lead</span>
-        </div>
-      )}
-      {stats.needs_translation > 0 && (
-        <div style={{ ...signal, color: 'var(--high-text)' }}>
-          <MessageSquareWarning size={13} />
-          <span>{stats.needs_translation} client ticket(s) under support review</span>
-        </div>
-      )}
-      {stats.sla_breached > 0 && (
-        <div style={{ ...signal, color: 'var(--urgent-text)' }}>
-          <Clock size={13} />
-          <span>{stats.sla_breached} open ticket(s) past the time limit</span>
-        </div>
-      )}
-      {stats.blocked === 0 && stats.needs_translation === 0 && stats.sla_breached === 0 && (
-        <div style={{ ...signal, color: 'var(--resolved-text)' }}>
-          <CheckCircle2 size={13} />
-          <span>Nothing is waiting or blocked</span>
-        </div>
-      )}
-    </>
-  );
-};
-
-const StatusForm: React.FC<Pick<Props, 'project' | 'onDone'>> = ({ project, onDone }) => {
+/** Changes the status of a project and the text about it. */
+export const StatusForm: React.FC<Pick<Props, 'project' | 'onDone'>> = ({ project, onDone }) => {
   const queryClient = useQueryClient();
   const { choices } = useOptions();
   const { submit, submitting, error } = useSubmit();

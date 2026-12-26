@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { Download } from 'lucide-react';
 import { downloadFile, SpaceType, StatusTone } from '../lib/api';
 import { useOptions } from '../lib/options';
@@ -30,9 +31,22 @@ const TONE_BADGES: Record<StatusTone, string> = {
   success: 'badge-resolved',
 };
 
-/** A ticket status in the colour chosen for it in the settings. */
-export const StatusBadge: React.FC<{ status: { name: string; tone: StatusTone } }> = ({ status }) => (
-  <span className={`badge ${TONE_BADGES[status.tone]}`}>{status.name}</span>
+/** The word of the "Open" filters. A status with this name needs no "Open ›" in front of it. */
+const OPEN = 'Open';
+
+/** A ticket status in the colour chosen for it in the settings. Every status that does not close a ticket is a stage of "Open". */
+export const StatusBadge: React.FC<{ status: { name: string; tone: StatusTone; is_closed: boolean } }> = ({ status }) => (
+  <span className={`badge ${TONE_BADGES[status.tone]}`} style={{ gap: '4px', whiteSpace: 'nowrap' }}>
+    {!status.is_closed && status.name.trim().toLowerCase() !== OPEN.toLowerCase() && <span style={{ fontWeight: 500 }}>{OPEN} ›</span>}
+    <span>{status.name}</span>
+  </span>
+);
+
+/** A number of tickets on a project card. Opens the list of these tickets. */
+export const CountLink: React.FC<{ to: string; label: string; count: number; alert?: boolean }> = ({ to, label, count, alert }) => (
+  <Link to={to} title={`Show these tickets: ${label}`} className="count-link">
+    {label}: <strong style={alert && count > 0 ? { color: 'var(--urgent-text)' } : undefined}>{count}</strong>
+  </Link>
 );
 
 /** Card shown when there is nothing yet: what it means, and what to do. */

@@ -43,7 +43,6 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
   const [email, setEmail] = useState(user.email);
   const [emailPassword, setEmailPassword] = useState('');
   const emailChanged = email.trim().toLowerCase() !== user.email;
-  const [availability, setAvailability] = useState<UserProfile['availability']>(user.availability);
   const [shift, setShift] = useState(user.shift);
   const [backupAssigneeId, setBackupAssigneeId] = useState(user.backup_assignee_id || '');
   const [jobTitle, setJobTitle] = useState(user.preferences?.profile?.job_title || '');
@@ -96,13 +95,11 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
   const ref = useStaggerEntrance('.profile-anim', [tab]);
 
   const handleAvailabilityPick = async (next: UserProfile['availability']) => {
-    setAvailability(next);
     setProfileFeedback(null);
     try {
       await updateProfile({ availability: next });
       setProfileFeedback({ type: 'ok', text: `Availability updated to ${labelOf('availabilities', next)}.` });
     } catch (err) {
-      setAvailability(user.availability);
       setProfileFeedback({
         type: 'err',
         text: err instanceof Error ? err.message : 'Failed to update availability.',
@@ -130,7 +127,6 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
       setUsername(updated.username || '');
       setEmail(updated.email);
       setEmailPassword('');
-      setAvailability(updated.availability);
       setProfileFeedback({ type: 'ok', text: updated.email_pending
           ? `Saved. Open the link we sent to ${updated.email_pending} to finish changing your email.`
           : 'Profile information saved successfully.',
@@ -372,7 +368,7 @@ const ProfileInner: React.FC<{ user: UserProfile }> = ({ user }) => {
               }}
             >
               {choices('availabilities').map((opt) => {
-                const selected = availability === opt.value;
+                const selected = user.availability === opt.value;
                 return (
                   <button
                     key={opt.value}

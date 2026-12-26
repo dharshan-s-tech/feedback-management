@@ -4,7 +4,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Layers, Plus } from 'lucide-react';
 import { apiFetch, ProjectItem, TicketRow } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
-import { EmptyState, FlagBadge, QueryCard, SpaceBadge, StatusBadge, TableNote } from '../components/Feedback';
+import { CountLink, EmptyState, FlagBadge, QueryCard, SpaceBadge, StatusBadge, TableNote } from '../components/Feedback';
 import { ClientUpdates } from '../components/ClientUpdates';
 import { BreachedCount, SlaAlerts, SlaBadge } from '../components/SlaControls';
 import { fieldNames, PAGE_NAMES, ticketsLink } from '../lib/access';
@@ -12,6 +12,7 @@ import { useStaggerEntrance } from '../lib/motion';
 import { rowProps } from '../lib/rowProps';
 import { dayLabel } from '../lib/text';
 import { Tabs } from '../components/Tabs';
+import { TicketPreview } from '../components/TicketPreview';
 import { projectStatusBadge, useOptions } from '../lib/options';
 
 const RECENT_FILTERS = [
@@ -73,8 +74,12 @@ export const DeveloperWorkspacePage: React.FC<{ onSelectTicket: (id: string) => 
               </div>
               <div style={{ fontSize: '16px', fontWeight: 700 }}>{p.name}</div>
               <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{p.description || 'No description yet'}</div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', paddingTop: '8px', borderTop: '1px solid var(--border-subtle)' }}>
-                <span><Link to={ticketsLink(p.id, { is_closed: 'false' })} style={{ color: 'inherit' }}>Open: <strong>{p.stats.open}</strong></Link> · <Link to={ticketsLink(p.id, { is_closed: 'false', only_blocked: 'true' })} style={{ color: 'inherit' }}>Blocked: <strong style={{ color: p.stats.blocked > 0 ? 'var(--urgent-text)' : 'inherit' }}>{p.stats.blocked}</strong></Link> <BreachedCount count={p.stats.sla_breached} /></span>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', fontSize: '12px', paddingTop: '8px', borderTop: '1px solid var(--border-subtle)' }}>
+                <span style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <CountLink to={ticketsLink(p.id, { is_closed: 'false' })} label="Open" count={p.stats.open} />
+                  <CountLink to={ticketsLink(p.id, { is_closed: 'false', only_blocked: 'true' })} label="Blocked" count={p.stats.blocked} alert />
+                  <BreachedCount count={p.stats.sla_breached} />
+                </span>
                 <button type="button" className="btn-secondary" style={{ padding: '3px 9px', fontSize: '11.5px' }} onClick={() => navigate(`/projects/${p.slug}`)}>
                   Open →
                 </button>
@@ -109,12 +114,12 @@ export const DeveloperWorkspacePage: React.FC<{ onSelectTicket: (id: string) => 
             ) : (
               myTickets.map((t) => (
                 <tr key={t.id} {...rowProps(() => onSelectTicket(t.id))}>
-                  <td className="font-mono" style={{ fontWeight: 700, color: 'var(--primary)' }}>#{t.ticket_number}</td>
+                  <td className="font-mono" style={{ fontWeight: 700, color: 'var(--primary)', whiteSpace: 'nowrap' }}>#{t.ticket_number}</td>
                   <td>{t.project.name}</td>
                   <td>{t.module?.name || '—'}</td>
                   <td><span className={`badge badge-${t.severity}`}>{labelOf('severities', t.severity)}</span></td>
                   <td>
-                    <div style={{ fontWeight: 600 }}>{t.subject}</div>
+                    <TicketPreview ticket={t}><span style={{ fontWeight: 600 }}>{t.subject}</span></TicketPreview>
                     {t.bs_translated_brief && (
                       <div style={{ fontSize: '11.5px', color: 'var(--primary)', marginTop: '2px' }}>
                         Team summary: {t.bs_translated_brief}
@@ -198,7 +203,10 @@ export const ClientPortalPage: React.FC<{
               </div>
 
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '12.5px' }}>
-                <span><Link to={ticketsLink(p.id, { is_closed: 'false' })} style={{ color: 'inherit' }}>Open: <strong>{p.stats.open}</strong></Link> · <Link to={ticketsLink(p.id, { is_closed: 'true' })} style={{ color: 'inherit' }}>Closed: <strong>{p.stats.closed}</strong></Link></span>
+                <span style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <CountLink to={ticketsLink(p.id, { is_closed: 'false' })} label="Open" count={p.stats.open} />
+                  <CountLink to={ticketsLink(p.id, { is_closed: 'true' })} label="Closed" count={p.stats.closed} />
+                </span>
                 <button type="button" className="btn-primary" onClick={() => onRaiseForProject(p.id)}>
                   <Plus size={14} /> New Ticket
                 </button>
@@ -230,13 +238,13 @@ export const ClientPortalPage: React.FC<{
             <TableNote colSpan={7} query={ticketsQuery} isEmpty={tickets.length === 0} empty={isClosed ? 'No tickets here.' : 'You have no tickets yet. Use New Ticket to report your first issue.'} />
             {tickets.map((t) => (
               <tr key={t.id} {...rowProps(() => onSelectTicket(t.id))}>
-                <td className="font-mono" style={{ fontWeight: 700, color: 'var(--primary)' }}>#{t.ticket_number}</td>
+                <td className="font-mono" style={{ fontWeight: 700, color: 'var(--primary)', whiteSpace: 'nowrap' }}>#{t.ticket_number}</td>
                 <td>{t.project.name}</td>
                 <td>{t.module?.name || names.noModule}</td>
                 <td>{t.category?.name || '—'}</td>
                 <td><span className={`badge badge-${t.severity}`}>{labelOf('severities', t.severity)}</span></td>
                 <td>
-                  <div style={{ fontWeight: 600 }}>{t.subject}</div>
+                  <TicketPreview ticket={t}><span style={{ fontWeight: 600 }}>{t.subject}</span></TicketPreview>
                   {t.client_status_note && (
                     <div style={{ fontSize: '11.5px', color: 'var(--resolved-text)', marginTop: '2px' }}>Update: {t.client_status_note}</div>
                   )}
